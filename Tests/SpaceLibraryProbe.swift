@@ -97,7 +97,8 @@ import Foundation
     precondition(Change.unhideFiles.paths(in: batch) == [video])
     precondition(Change.retainFiles.paths(in: batch) == [picture])
     precondition(Change.releaseFiles.paths(in: batch) == [screenshot])
-    precondition(SpaceLibrary.count(space: space, tasks: [job]) == catalog.items().count)
+    precondition(catalog.files.count == catalog.items(showAll: true).count)
+    precondition(catalog.files.count > catalog.items().count)
     print("PASS mixed selection, change scopes, badge count")
   }
 }

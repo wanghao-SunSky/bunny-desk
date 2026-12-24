@@ -232,15 +232,11 @@ extension SpaceMaterials {
 
 struct SpaceLibrary: View {
   let space: Space
-  let tasks: [Job]
+  let catalog: SpaceMaterials
   let openFile: (URL) -> Void
   let showTask: (String) -> Void
   let locate: (String) -> Void
   let update: (String, [String]) -> Void
-
-  nonisolated static func count(space: Space, tasks: [Job]) -> Int {
-    SpaceMaterials(space: space, tasks: tasks).items().count
-  }
 
   @State private var source = SpaceMaterials.Source.all
   @State private var kind = SpaceMaterials.Kind.all
@@ -250,15 +246,19 @@ struct SpaceLibrary: View {
   @State private var selected = Set<String>()
 
   var body: some View {
-    let catalog = SpaceMaterials(space: space, tasks: tasks)
-    let listed = catalog.items(source: source, kind: kind, showAll: showAll)
-    let others =
-      showAll ? 0 : catalog.items(source: source, kind: kind, showAll: true).count - listed.count
+    let matches = catalog.items(source: source, kind: kind, showAll: true)
+    let listed = showAll ? matches : matches.filter(\.visible)
+    let folded = matches.count - listed.count
     VStack(alignment: .leading, spacing: 12) {
       toolbar
       sources
       if selecting { selectionBar(listed) }
-      if listed.isEmpty {
+      if folded > 0 {
+        HStack {
+          Text("已显示 \(listed.count) / \(matches.count) 项").foregroundStyle(.secondary)
+          Button("显示其余 \(folded) 项") { showAll = true }.buttonStyle(.link)
+        }
+      } else if listed.isEmpty {
         Text(catalog.files.isEmpty ? "这个事项还没有资料" : "暂无展示的文件")
           .foregroundStyle(.secondary).padding(.vertical, 12)
       }
@@ -281,9 +281,6 @@ struct SpaceLibrary: View {
             }.foregroundStyle(.secondary).padding(.top, 8).padding(.bottom, 3)
           }
         }
-      }
-      if others > 0 {
-        Button("显示另外 \(others) 个文件") { showAll = true }.buttonStyle(.link)
       }
     }
     .font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading)

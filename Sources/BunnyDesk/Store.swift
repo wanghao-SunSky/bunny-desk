@@ -6,7 +6,10 @@ import SwiftUI
 }
 
 @MainActor final class Store: ObservableObject {
-  @Published var state = Snapshot()
+  private(set) var snapshotVersion: UInt64 = 0
+  @Published var state = Snapshot() {
+    didSet { snapshotVersion &+= 1 }
+  }
   @Published private(set) var modelCheck: ModelCheck?
   private(set) var checkedAt: Double = 0
   @Published private(set) var checkingModel = false

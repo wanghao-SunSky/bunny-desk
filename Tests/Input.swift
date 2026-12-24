@@ -533,7 +533,7 @@ import SwiftUI
     try snapshot(
       TaskDetail(
         store: store, task: job, space: space, back: {}, openFile: { _ in }, locate: { _ in },
-        navigate: { _ in }), "task", 360, 800)
+        navigate: { _ in }, followUp: FollowUpDraft()), "task", 360, 800)
     var working = job
     working.state = "running"
     working.finishedAt = nil
@@ -544,7 +544,7 @@ import SwiftUI
     try snapshot(
       TaskDetail(
         store: store, task: working, space: space, back: {}, openFile: { _ in }, locate: { _ in },
-        navigate: { _ in }), "task-running", 360, 650)
+        navigate: { _ in }, followUp: FollowUpDraft()), "task-running", 360, 650)
     var approval = working
     approval.startedAt = nil
     approval.cwd = "/Projects/Weekly"
@@ -557,7 +557,7 @@ import SwiftUI
     try snapshot(
       TaskDetail(
         store: store, task: approval, space: space, back: {}, openFile: { _ in }, locate: { _ in },
-        navigate: { _ in }), "task-approval", 360, 620)
+        navigate: { _ in }, followUp: FollowUpDraft()), "task-approval", 360, 620)
     var readOnly = approval
     readOnly.title = "核对项目数字"
     readOnly.prompt = "只读核对数字，不生成文件"
@@ -568,13 +568,13 @@ import SwiftUI
     try snapshot(
       TaskDetail(
         store: store, task: readOnly, space: space, back: {}, openFile: { _ in }, locate: { _ in },
-        navigate: { _ in }), "task-readonly", 360, 620)
+        navigate: { _ in }, followUp: FollowUpDraft()), "task-readonly", 360, 620)
     approval.execution?.tools = ["handbook"]
     approval.progress = "项目写入 · 使用 MCP 工具 handbook"
     try snapshot(
       TaskDetail(
         store: store, task: approval, space: space, back: {}, openFile: { _ in }, locate: { _ in },
-        navigate: { _ in }), "task-mcp", 360, 650)
+        navigate: { _ in }, followUp: FollowUpDraft()), "task-mcp", 360, 650)
     approval.agent = "agy"
     approval.execution = ExecutionInfo(
       custom: true, permission: "bypassPermissions", tools: [], approvalRequired: true,
@@ -584,10 +584,11 @@ import SwiftUI
     try snapshot(
       TaskDetail(
         store: store, task: approval, space: space, back: {}, openFile: { _ in }, locate: { _ in },
-        navigate: { _ in }), "task-agent", 360, 650)
+        navigate: { _ in }, followUp: FollowUpDraft()), "task-agent", 360, 650)
     try snapshot(
       SpaceLibrary(
-        space: space, tasks: [job], openFile: { _ in }, showTask: { _ in }, locate: { _ in },
+        space: space, catalog: SpaceMaterials(space: space, tasks: [job]), openFile: { _ in },
+        showTask: { _ in }, locate: { _ in },
         update: { _, _ in }), "materials", 360, 570)
     let routine = RoutineApproval(
       id: "draft", action: "create", name: "Bunny · 项目周报", enabled: false,

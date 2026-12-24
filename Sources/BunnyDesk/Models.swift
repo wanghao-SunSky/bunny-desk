@@ -43,7 +43,7 @@ struct ReplySource: Codable {
   var timings: [Call]?
   var usage: Tokens?
 }
-struct Space: Codable, Identifiable {
+struct Space: Equatable, Codable, Identifiable {
   var id: String
   var name: String
   var goal: String
@@ -62,7 +62,7 @@ struct Space: Codable, Identifiable {
   var brief: String?
   var suggestions: [String]?
 }
-struct JobVersion: Codable, Identifiable {
+struct JobVersion: Equatable, Codable, Identifiable {
   var id: String
   var time: Double
   var prompt: String
@@ -80,7 +80,7 @@ struct JobVersion: Codable, Identifiable {
   var events: [ToolEvent]?
   var activity: [Activity]?
 }
-struct ExecutionInfo: Codable {
+struct ExecutionInfo: Equatable, Codable {
   var custom: Bool
   var permission: String
   var requestedModel: String?
@@ -96,7 +96,7 @@ struct ExecutionInfo: Codable {
   var promptArgument: Bool?
 }
 
-struct Job: Codable, Identifiable {
+struct Job: Equatable, Codable, Identifiable {
   var id: String
   var space: String
   var title: String
@@ -135,7 +135,7 @@ struct Job: Codable, Identifiable {
   var successor: String?
   var execution: ExecutionInfo?
 }
-struct ToolEvent: Codable, Identifiable {
+struct ToolEvent: Equatable, Codable, Identifiable {
   var id: String
   var time: Double
   var finishedAt: Double?
@@ -154,7 +154,7 @@ struct ToolEvent: Codable, Identifiable {
     }
   }
 }
-struct Activity: Codable, Identifiable {
+struct Activity: Equatable, Codable, Identifiable {
   var text: String
   var time: Double
   var id: String { "\(time) " + text }

@@ -15,6 +15,7 @@ struct Workbench: View {
   @State private var document: DocumentFile?
   @State private var selectedSpace: String?
   @State private var buffer = EntryBuffer()
+  @State private var followUps = FollowUpDrafts()
   @State private var attachments: [String] = []
   @State private var attachmentSource: AttachmentSource?
   @State private var draftReplacement: Chat?
@@ -31,18 +32,14 @@ struct Workbench: View {
   @State private var permissionMenu = false
   @State private var editorOpen = false
   @State private var editingSpace: Space?
-  @State private var detailTab = 0
   @State private var statusOpen = false
-  @State private var showFinished = false
   @State private var selectedTask: String?
   @State private var quoteID: String?
   @State private var handoffDraft: String?
   @State private var drafts = [String: ChatDraft]()
-  @State private var expandedSpaces = Set<String>()
   @State private var followsBottom = true
   @State private var readPending = false
   @Environment(\.controlActiveState) private var activeState
-  @State private var expandedAll = Set<String>()
   @State private var sendInFlight = false
   private struct ChatDraft {
     var text: String
@@ -57,23 +54,31 @@ struct Workbench: View {
   }
 
   var body: some View {
-    HStack(spacing: 0) {
-      if historyOpen {
-        historyPanel.frame(width: 240)
-        Divider()
-      }
-      if !detailsOnly {
-        conversation.frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
-      }
-      if sidebar {
-        Rectangle().fill(Color.black.opacity(0.08)).frame(width: 1)
-        sidePanel.frame(
-          width: detailsOnly
-            ? nil
-            : historyOpen
-              ? 330
-              : widePanel
-                ? 520 : min(440, max(350, (NSScreen.main?.visibleFrame.width ?? 1250) * 0.3)))
+    GeometryReader { geometry in
+      let available = max(0, geometry.size.width - (historyOpen ? 241 : 0))
+      let standard = min(440, max(350, (NSScreen.main?.visibleFrame.width ?? 1250) * 0.3))
+      let pane = min(available, historyOpen ? 330 : widePanel ? 520 : standard)
+      let chat = max(0, available - (sidebar ? pane + 1 : 0))
+      HStack(spacing: 0) {
+        if historyOpen {
+          historyPanel.frame(width: 240)
+          Rectangle().fill(Color.black.opacity(0.08)).frame(width: 1)
+        }
+        conversation
+          .frame(width: chat, height: geometry.size.height)
+          .frame(width: detailsOnly ? 0 : chat)
+          .clipped()
+          .opacity(detailsOnly ? 0 : 1)
+          .allowsHitTesting(!detailsOnly)
+          .accessibilityHidden(detailsOnly)
+        Rectangle().fill(Color.black.opacity(0.08)).frame(width: sidebar && !detailsOnly ? 1 : 0)
+        sidePanel
+          .frame(width: detailsOnly ? available : pane, height: geometry.size.height)
+          .frame(width: sidebar ? nil : 0)
+          .clipped()
+          .opacity(sidebar ? 1 : 0)
+          .allowsHitTesting(sidebar)
+          .accessibilityHidden(!sidebar)
       }
     }
     .background(Color.white).foregroundStyle(ink)
@@ -83,17 +88,6 @@ struct Workbench: View {
       historyOpen = false
       showTask(id)
       store.focusTask = nil
-    }
-    .onChange(of: settingsOpen) { _, open in
-      if !open {
-        routineID = nil
-        initialTab = 0
-      }
-    }
-    .onChange(of: selectedSpace) { _, _ in
-      filterSpace = false
-      showFinished = false
-      detailTab = 0
     }
     .onChange(of: store.state.conversation) { before, after in
       guard let before, let after, before != after else { return }
@@ -232,7 +226,7 @@ struct Workbench: View {
     sidebar = true
     settingsOpen = false
     document = nil
-    selectedSpace = item.space
+    if selectedSpace != item.space { selectedSpace = item.space }
     selectedTask = id
     statusOpen = false
   }
@@ -674,8 +668,10 @@ struct Workbench: View {
               followsBottom = near
               if near { markVisible() }
             }
-          ).frame(maxWidth: 768, alignment: .leading).padding(.horizontal, 28).padding(.bottom, 12)
-            .frame(maxWidth: .infinity)
+          ).frame(maxWidth: 768, alignment: .leading).padding(.horizontal, 28).padding(
+            .bottom, store.state.spaces.isEmpty ? 12 : 4
+          )
+          .frame(maxWidth: .infinity)
         }
         .overlay(alignment: .bottom) {
           if (!followsBottom || store.state.focusMessage != nil || !unread.isEmpty)
@@ -873,43 +869,10 @@ struct Workbench: View {
         }.font(.caption).padding(.horizontal, 10).background(
           pale, in: RoundedRectangle(cornerRadius: 10))
       }
-      if !attachments.isEmpty || selected != nil {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack {
-            if let selected {
-              Label(selected.name, systemImage: "folder").lineLimit(1)
-              Button {
-                selectedSpace = nil
-              } label: {
-                Image(systemName: "xmark")
-              }.buttonStyle(.plain).accessibilityLabel("取消关联事项")
-            }
-            ForEach(attachments, id: \.self) { path in
-              HStack(spacing: 3) {
-                Button {
-                  openFile(URL(fileURLWithPath: path))
-                } label: {
-                  HStack(spacing: 5) {
-                    AttachmentIcon(path: path, size: 34, fallback: "paperclip")
-                    Text(
-                      (path as NSString).lastPathComponent == "SKILL.md"
-                        ? URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
-                        : URL(fileURLWithPath: path).lastPathComponent
-                    )
-                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 190)
-                  }
-                }.buttonStyle(.plain)
-                Button {
-                  attachments.removeAll { $0 == path }
-                } label: {
-                  Image(systemName: "xmark")
-                }.buttonStyle(.plain).accessibilityLabel(
-                  "移除附件 " + (path as NSString).lastPathComponent)
-              }
-            }
-          }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
-        }.fixedSize(horizontal: false, vertical: true)
-      }
+      ComposerContext(
+        spaces: store.state.spaces, selectedSpace: $selectedSpace,
+        attachments: $attachments, openFile: openFile
+      )
       if let draft = connectionDraft, let check = reconnected(since: draft.time) {
         HStack {
           Label("本机已连接 · " + (check.model ?? "Codex"), systemImage: "checkmark.circle.fill")
@@ -957,487 +920,30 @@ struct Workbench: View {
   }
 
   private var sidePanel: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 5) {
-        Button {
-          document = nil
-          settingsOpen = false
-        } label: {
-          HStack(spacing: 6) {
-            BunnyAvatar().frame(width: 20, height: 22)
-            Text("Bunny 工作台").lineLimit(1)
-          }.padding(.horizontal, 7).frame(height: 30).frame(
-            maxWidth: .infinity, alignment: .leading
-          )
-          .background(
-            settingsOpen || document != nil ? .clear : pale, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(.plain)
-        if let doc = document {
-          Button {
-            document = nil
-          } label: {
-            HStack {
-              Text(doc.url.lastPathComponent).lineLimit(1)
-              Image(systemName: "xmark")
-            }.padding(6).background(pale, in: RoundedRectangle(cornerRadius: 7))
-          }.buttonStyle(.plain).accessibilityLabel("关闭文档").keyboardShortcut(.cancelAction).help(
-            "关闭文档")
-        }
-        if settingsOpen {
-          Button {
-            settingsOpen = false
-          } label: {
-            HStack {
-              Image(systemName: "gearshape")
-              Text("设置")
-              Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10).frame(height: 30).background(
-              pale, in: RoundedRectangle(cornerRadius: 8))
-          }.buttonStyle(.plain)
-        }
-        Spacer(minLength: 0)
-        Menu {
-          Button("新对话") { newChat() }
-          Button("历史对话") {
-            historyOpen.toggle()
-            detailsOnly = false
-          }
-          Button(widePanel ? "标准宽度" : "加宽工作台") { widePanel.toggle() }
-        } label: {
-          Image(systemName: "list.bullet")
-        }.menuStyle(.borderlessButton).fixedSize()
-        iconButton("gearshape", "设置") {
-          document = nil
-          settingsOpen.toggle()
-        }
-        iconButton(
-          detailsOnly ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-          "切换面板大小"
-        ) { detailsOnly.toggle() }
-        iconButton("sidebar.right", "收起工作台") {
-          detailsOnly = false
-          sidebar = false
-        }
-      }.font(.system(size: 14)).padding(.horizontal, 10).padding(.vertical, 7)
-      ZStack {
-        Group {
-          if let id = selectedTask, let s = selected,
-            let job = store.state.tasks.first(where: { $0.id == id && $0.space == s.id })
-          {
-            TaskDetail(
-              store: store, task: job, space: s, back: { selectedTask = nil }, openFile: openFile,
-              locate: locate, navigate: showTask
-            ).id(id)
-          } else if let selected {
-            detail(selected)
-          } else {
-            spaceList
-          }
-        }.opacity(settingsOpen || document != nil ? 0 : 1).allowsHitTesting(
-          !settingsOpen && document == nil
-        )
-        .accessibilityHidden(settingsOpen || document != nil)
-        if let doc = document {
-          DocumentPreview(file: doc, close: { document = nil }).id(doc.url)
-        } else if settingsOpen {
-          SettingsPanel(store: store, routineID: routineID, initialTab: initialTab) {
-            settingsOpen = false
-            routineID = nil
-            initialTab = 0
-          }.id(routineID ?? String(initialTab))
-        }
-      }
-    }.frame(maxHeight: .infinity, alignment: .top)
-  }
-
-  private var spaceList: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Text("我的事项").font(.system(size: 15, weight: .medium))
-        Spacer()
-        iconButton("magnifyingglass", "搜索事项") {
-          spaceSearching.toggle()
-          spaceQuery = ""
-        }
-        iconButton("plus", "新建事项") {
-          editingSpace = nil
+    WorkbenchSidebar(
+      store: store, document: $document, settingsOpen: $settingsOpen,
+      initialTab: $initialTab, routineID: $routineID, sidebar: $sidebar,
+      widePanel: $widePanel, historyOpen: $historyOpen, detailsOnly: $detailsOnly, newChat: newChat
+    ) {
+      SpaceBrowser(
+        store: store, followUps: followUps, selectedSpace: $selectedSpace,
+        selectedTask: $selectedTask,
+        filterSpace: $filterSpace, spaceSearching: $spaceSearching, spaceQuery: $spaceQuery,
+        edit: { space in
+          editingSpace = space
           editorOpen = true
-        }
-      }.padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 20)
-      if spaceSearching {
-        TextField("搜索事项", text: $spaceQuery).textFieldStyle(.roundedBorder).padding(.horizontal, 20)
-          .padding(.bottom, 12)
-      }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 10) {
-          let spaces = store.state.spaces.filter {
-            spaceQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(spaceQuery)
-              || $0.goal.localizedCaseInsensitiveContains(spaceQuery)
-          }
-          if spaces.isEmpty {
-            VStack(alignment: .leading, spacing: 9) {
-              Text(spaceQuery.isEmpty ? "交代给我的事会出现在这里" : "没有匹配的事项").font(
-                .system(size: 14, weight: .medium))
-              Text(spaceQuery.isEmpty ? "相关任务按事项显示" : "换个关键词试试").font(.system(size: 12))
-                .foregroundStyle(.secondary).lineSpacing(4)
-              Button("添加新事项") {
-                editingSpace = nil
-                editorOpen = true
-              }.buttonStyle(DeskPrimary()).padding(.top, 4)
-            }.padding(17).frame(maxWidth: .infinity, alignment: .leading).background(
-              pale, in: RoundedRectangle(cornerRadius: 15))
-          } else {
-            let pinned = spaces.filter { $0.pinned == true }
-            if !pinned.isEmpty {
-              Text("置顶").font(.caption).foregroundStyle(.secondary)
-              ForEach(pinned) { space in spaceCard(space) }
-            }
-            let active = spaces.filter { $0.pinned != true }.filter { space in
-              store.state.tasks.contains {
-                $0.space == space.id
-                  && ["approval", "queued", "running", "review"].contains($0.state)
-              }
-            }
-            let quiet = spaces.filter { space in
-              space.pinned != true && !active.contains { $0.id == space.id }
-            }
-            if !active.isEmpty {
-              Text("进行中").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 7)
-                .padding(.bottom, 2)
-              ForEach(active) { space in spaceCard(space) }
-            }
-            if !quiet.isEmpty {
-              Text(active.isEmpty && pinned.isEmpty ? "全部事项" : "其他事项").font(.system(size: 12))
-                .foregroundStyle(.secondary).padding(.leading, 7)
-                .padding(.top, 12)
-              ForEach(quiet) { space in spaceCard(space) }
-            }
-          }
-        }.padding(.horizontal, 16).padding(.bottom, 16)
-      }
-    }
-  }
-
-  private func spaceCard(_ space: Space) -> some View {
-    let tasks = store.state.tasks.filter { $0.space == space.id }.sorted { $0.time > $1.time }
-    let pending = tasks.filter(\.needsAttention).count
-    let running = tasks.filter { ["running", "review"].contains($0.state) }.count
-    let queued = tasks.filter { $0.state == "queued" }.count
-    let complete = tasks.filter { ["done", "closed"].contains($0.state) }.count
-    let needsReply =
-      store.state.question?.space == space.id || store.state.routineApproval?.space == space.id
-    let expanded = expandedSpaces.contains(space.id)
-    let all = expandedAll.contains(space.id)
-    return VStack(alignment: .leading, spacing: 9) {
-      Button {
-        selectedSpace = space.id
-        selectedTask = nil
-        detailTab = 0
-      } label: {
-        VStack(alignment: .leading, spacing: 7) {
-          HStack(spacing: 5) {
-            if space.pinned == true {
-              Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
-            }
-            Text(space.name).fontWeight(.medium).lineLimit(1)
-            if let mark = space.status, !mark.isEmpty {
-              Text(mark).font(.caption).foregroundStyle(blue)
-            }
-            Spacer(minLength: 0)
-            Text(dateLabel(space.time)).font(.caption2).foregroundStyle(.secondary)
-            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-          }
-          if !space.goal.isEmpty {
-            Text(verbatim: RenderedDocument.summary(space.goal)).font(.system(size: 12))
-              .foregroundStyle(.secondary)
-              .lineLimit(2)
-          }
-          if let progress = space.brief?.isEmpty == false
-            ? space.brief : tasks.first(where: { $0.needsAttention || $0.inProgress })?.progress
-          {
-            Text(verbatim: RenderedDocument.summary(progress)).font(.caption).lineLimit(2)
-              .foregroundStyle(.secondary)
-          }
-        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-      }.buttonStyle(.plain)
-      if needsReply {
-        Label(
-          store.state.question?.space == space.id ? "等你回答" : "等你确认",
-          systemImage: "questionmark.bubble"
-        ).foregroundStyle(.orange).font(.callout)
-      }
-      if !tasks.isEmpty {
-        Button {
-          if expanded {
-            expandedSpaces.remove(space.id)
-            expandedAll.remove(space.id)
-          } else {
-            expandedSpaces.insert(space.id)
-          }
-        } label: {
-          HStack(spacing: 8) {
-            if pending > 0 { Text("等你 \(pending)").foregroundStyle(.orange) }
-            if running > 0 { Text("执行中 \(running)") }
-            if queued > 0 { Text("排队 \(queued)") }
-            Text(needsReply ? "已有 \(complete) 项交付" : "完成 \(complete)/\(tasks.count)")
-            Spacer(minLength: 0)
-            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-          }.font(.caption).foregroundStyle(.secondary).contentShape(Rectangle())
-        }.buttonStyle(.plain).help(expanded ? "收起任务" : "展开任务")
-        if expanded {
-          ForEach(Array(tasks.prefix(all ? tasks.count : 4))) { task in
-            Button {
-              showTask(task.id)
-            } label: {
-              HStack(alignment: .top) {
-                Image(
-                  systemName: task.needsAttention
-                    ? "exclamationmark.circle"
-                    : task.inProgress ? "circle.dotted" : "checkmark.circle"
-                ).foregroundStyle(.secondary)
-                Text(task.title).lineLimit(2)
-                Spacer(minLength: 0)
-                Text(status(task.state)).font(.caption).foregroundStyle(.secondary)
-              }.contentShape(Rectangle()).padding(9).background(
-                Color.white, in: RoundedRectangle(cornerRadius: 10))
-            }.buttonStyle(.plain)
-          }
-          if tasks.count > 4 {
-            Button(all ? "收起更多" : "查看其余 \(tasks.count-4) 个任务") {
-              if all { expandedAll.remove(space.id) } else { expandedAll.insert(space.id) }
-            }.buttonStyle(.link).font(.caption)
-          }
-        } else if let last = tasks.first(where: { $0.needsAttention }) ?? tasks.first(where: {
-          $0.inProgress
-        }) ?? tasks.first {
-          Button {
-            showTask(last.id)
-          } label: {
-            HStack {
-              Image(
-                systemName: last.needsAttention
-                  ? "shield" : last.inProgress ? "circle.dotted" : "doc.text")
-              Text(last.title).lineLimit(1)
-              Spacer(minLength: 0)
-              Image(systemName: "arrow.up.right").font(.caption2)
-            }.padding(10).background(.white, in: RoundedRectangle(cornerRadius: 10))
-          }.buttonStyle(.plain)
-        }
-      }
-    }.font(.system(size: 13)).padding(13).background(pale, in: RoundedRectangle(cornerRadius: 15))
-      .contextMenu { spaceActions(space) }
-  }
-
-  @ViewBuilder private func spaceActions(_ space: Space) -> some View {
-    Button(space.pinned == true ? "取消置顶" : "置顶") {
-      store.setSpace("pin", id: space.id, value: space.pinned != true)
-    }
-    Button("编辑事项") {
-      editingSpace = space
-      editorOpen = true
-    }
-    Menu("状态") {
-      ForEach(["待办", "进行中", "已完成", ""], id: \.self) { mark in
-        Button(mark.isEmpty ? "清除状态" : mark) {
-          store.setSpace("spaceStatus", id: space.id, value: mark)
-        }
-      }
-    }
-  }
-
-  private func detail(_ space: Space) -> some View {
-    let tasks = store.state.tasks.filter { $0.space == space.id }.sorted { $0.time > $1.time }
-    let fileCount = SpaceLibrary.count(space: space, tasks: tasks)
-    return ScrollView {
-      VStack(alignment: .leading, spacing: 17) {
-        HStack {
-          Button {
-            selectedSpace = nil
-          } label: {
-            Label("我的事项", systemImage: "chevron.left")
-          }.buttonStyle(.plain).foregroundStyle(.secondary)
-          Spacer()
-          iconButton(
-            filterSpace
-              ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
-            "筛选相关消息"
-          ) { filterSpace.toggle() }
-          Menu {
-            spaceActions(space)
-          } label: {
-            Image(systemName: "ellipsis")
-          }.menuStyle(.borderlessButton).fixedSize()
-          Button {
-            editingSpace = space
-            editorOpen = true
-          } label: {
-            Image(systemName: "pencil")
-          }.buttonStyle(.plain).help("编辑事项")
-        }
-        Text(space.name).font(.system(size: 16, weight: .semibold)).textSelection(.enabled)
-        if !space.project.isEmpty {
-          ForEach(space.projects ?? [space.project], id: \.self) { project in
-            HStack {
-              Text(project == space.project ? "工作目录" : "参考项目").foregroundStyle(.secondary)
-              Button {
-                NSWorkspace.shared.open(URL(fileURLWithPath: project))
-              } label: {
-                Label(URL(fileURLWithPath: project).lastPathComponent, systemImage: "folder")
-              }.buttonStyle(.bordered)
-            }.font(.system(size: 12))
-          }
-        }
-        if let folder = space.folder {
-          Button {
-            NSWorkspace.shared.open(URL(fileURLWithPath: folder))
-          } label: {
-            Label("事项文件夹", systemImage: "folder")
-          }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-        }
-        if !space.goal.isEmpty { sectionText("目标", space.goal) }
-        if let brief = space.brief, !brief.isEmpty {
-          sectionText("最新进展", brief)
-        } else if let last = tasks.first, !last.progress.isEmpty {
-          sectionText("最新进展", String(last.progress.prefix(180)))
-        }
-        ForEach((space.suggestions ?? []).prefix(2), id: \.self) { suggestion in
-          Button {
-            detailsOnly = false
-            buffer.fill(suggestion)
-          } label: {
-            Label(suggestion, systemImage: "arrow.up.left")
-          }.buttonStyle(.bordered)
-        }
-        if let deliver = tasks.first(where: { !$0.deliveries.isEmpty }),
-          let path = deliver.deliveries.first
-        {
-          Button {
-            openFile(URL(fileURLWithPath: path))
-          } label: {
-            Label("最新交付  " + (path as NSString).lastPathComponent, systemImage: "doc").lineLimit(1)
-          }
-          .buttonStyle(.plain).font(.caption).foregroundStyle(blue)
-        }
-        Button {
+        },
+        compose: { suggestion in
           detailsOnly = false
-          selectedSpace = space.id
-          buffer.focus += 1
-        } label: {
-          Label("接着说", systemImage: "arrow.up.left").font(.system(size: 12))
-        }.buttonStyle(DeskPrimary())
-        HStack(spacing: 22) {
-          tabButton("任务  \(tasks.count)", index: 0)
-          tabButton("资料  \(fileCount)", index: 1)
-          tabButton("动态", index: 2)
-          Spacer()
-        }.padding(.top, 8).overlay(alignment: .bottom) {
-          Rectangle().fill(Color.black.opacity(0.08)).frame(height: 1)
-        }
-        if detailTab == 0 {
-          if tasks.isEmpty {
-            Text("还没有任务，在左侧说说你想做什么。").font(.system(size: 12)).foregroundStyle(.secondary).padding(
-              .top, 4)
-          }
-          let attention = tasks.filter(\.needsAttention)
-          let ongoing = tasks.filter(\.inProgress)
-          let finished = tasks.filter(\.isFinished)
-          if !attention.isEmpty {
-            Text("等你 · \(attention.count)").fontWeight(.medium)
-            ForEach(attention) { task in taskRow(task) }
-          }
-          if !ongoing.isEmpty {
-            Text("Bunny 在做 · \(ongoing.count)").fontWeight(.medium)
-            ForEach(ongoing) { task in taskRow(task) }
-          }
-          if !finished.isEmpty {
-            Button {
-              showFinished.toggle()
-            } label: {
-              HStack {
-                Text("已结束 · \(finished.count)")
-                Image(systemName: showFinished ? "chevron.down" : "chevron.right")
-                Spacer()
-              }.foregroundStyle(.secondary).padding(10).background(
-                pale, in: RoundedRectangle(cornerRadius: 9))
-            }.buttonStyle(.plain)
-            if showFinished { ForEach(finished) { task in taskRow(task) } }
-          }
-        } else if detailTab == 2 {
-          if tasks.isEmpty { Text("暂无动态").foregroundStyle(.secondary) }
-          ForEach(tasks) { task in
-            Text(task.title).fontWeight(.medium)
-            ForEach((task.activity ?? [Activity(text: task.progress, time: task.time)]).reversed())
-            { item in
-              HStack(alignment: .top) {
-                Text(dateLabel(item.time)).monospacedDigit().foregroundStyle(.secondary)
-                Text(item.text).textSelection(.enabled)
-              }.font(.caption)
-            }
-          }
-        } else {
-          SpaceLibrary(
-            space: space, tasks: tasks, openFile: openFile, showTask: showTask, locate: locate
-          ) { action, paths in
-            store.setSpace("library", id: space.id, value: ["action": action, "paths": paths])
-          }
-        }
-      }.padding(.horizontal, 20).padding(.top, 19).padding(.bottom, 25).frame(
-        maxWidth: .infinity, alignment: .leading)
+          if let suggestion { buffer.fill(suggestion) } else { buffer.focus += 1 }
+        },
+        openFile: { url in
+          if sidebar && !settingsOpen && document == nil { openFile(url) }
+        }, showTask: showTask, locate: locate
+      ).id(store.state.conversation)
     }
   }
 
-  private func taskRow(_ task: Job) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Button {
-        showTask(task.id)
-      } label: {
-        HStack(alignment: .top, spacing: 8) {
-          Image(
-            systemName: task.needsAttention
-              ? "exclamationmark.circle" : task.inProgress ? "circle.dotted" : "checkmark.circle"
-          )
-          .foregroundStyle(task.needsAttention ? Color.orange : Color.secondary)
-          VStack(alignment: .leading, spacing: 5) {
-            Text(task.title).fontWeight(.medium).lineLimit(2)
-            HStack(spacing: 5) {
-              Text(status(task.state))
-              Text("·  " + task.agent).lineLimit(1)
-              if let start = task.startedAt { Elapsed(start: start, end: task.finishedAt) }
-            }.font(.caption).foregroundStyle(.secondary)
-            if !task.progress.isEmpty && task.state != "approval" {
-              Text(String(task.progress.prefix(220))).font(.caption).foregroundStyle(.secondary)
-                .lineLimit(3)
-            }
-          }
-          Spacer(minLength: 0)
-          Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain)
-      if let path = task.receiptPath {
-        Button("查看完整结果") { openFile(URL(fileURLWithPath: path)) }.buttonStyle(.link).font(.caption)
-      }
-      if task.state == "approval" { ApprovalScope(task: task) }
-      TaskActions(task: task, store: store)
-    }.font(.system(size: 13)).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-      .background(pale, in: RoundedRectangle(cornerRadius: 12))
-  }
-  private func sectionText(_ title: String, _ value: String) -> some View {
-    VStack(alignment: .leading, spacing: 7) {
-      Text(title).foregroundStyle(.secondary)
-      Text(value).textSelection(.enabled).lineSpacing(3)
-    }.font(.system(size: 12))
-  }
-  private func tabButton(_ title: String, index: Int) -> some View {
-    Button {
-      detailTab = index
-    } label: {
-      Text(title).foregroundStyle(detailTab == index ? ink : .secondary).padding(.bottom, 9)
-        .overlay(alignment: .bottom) {
-          if detailTab == index { Rectangle().fill(ink).frame(height: 2) }
-        }
-    }.buttonStyle(.plain)
-  }
   private func submit(_ text: String) {
     guard !text.isEmpty else { return }
     guard store.online else {
@@ -1528,11 +1034,21 @@ struct Workbench: View {
   }
 }
 
+private enum DeskDates {
+  static let today = make("'今天' HH:mm")
+  static let other = make("M月d日 HH:mm")
+  private static func make(_ pattern: String) -> DateFormatter {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "zh_CN")
+    f.timeZone = .autoupdatingCurrent
+    f.dateFormat = pattern
+    return f
+  }
+}
+
 func dateLabel(_ ms: Double) -> String {
   let date = Date(timeIntervalSince1970: ms / 1000)
-  let formatter = DateFormatter()
-  formatter.locale = Locale(identifier: "zh_CN")
-  formatter.dateFormat = Calendar.current.isDateInToday(date) ? "'今天' HH:mm" : "M月d日 HH:mm"
+  let formatter = Calendar.current.isDateInToday(date) ? DeskDates.today : DeskDates.other
   return formatter.string(from: date)
 }
 
@@ -1560,6 +1076,112 @@ func iconButton(_ symbol: String, _ hint: String, action: @escaping () -> Void) 
       width: 28, height: 28
     ).contentShape(Rectangle())
   }.buttonStyle(.plain).help(hint)
+}
+
+private struct WorkbenchSidebar<Content: View>: View {
+  @ObservedObject var store: Store
+  @Binding var document: DocumentFile?
+  @Binding var settingsOpen: Bool
+  @Binding var initialTab: Int
+  @Binding var routineID: String?
+  @Binding var sidebar: Bool
+  @Binding var widePanel: Bool
+  @Binding var historyOpen: Bool
+  @Binding var detailsOnly: Bool
+  let newChat: () -> Void
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 5) {
+        Button {
+          document = nil
+          settingsOpen = false
+        } label: {
+          HStack(spacing: 6) {
+            BunnyAvatar().frame(width: 20, height: 22)
+            Text("Bunny 工作台").lineLimit(1)
+          }.padding(.horizontal, 7).frame(height: 30).frame(
+            maxWidth: .infinity, alignment: .leading
+          )
+          .background(
+            settingsOpen || document != nil ? .clear : pale, in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain)
+        if let doc = document {
+          Button {
+            document = nil
+          } label: {
+            HStack {
+              Text(doc.url.lastPathComponent).lineLimit(1)
+              Image(systemName: "xmark")
+            }.padding(6).background(pale, in: RoundedRectangle(cornerRadius: 7))
+          }.buttonStyle(.plain).accessibilityLabel("关闭文档").keyboardShortcut(.cancelAction).help(
+            "关闭文档")
+        }
+        if settingsOpen {
+          Button {
+            settingsOpen = false
+          } label: {
+            HStack {
+              Image(systemName: "gearshape")
+              Text("设置")
+              Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).frame(height: 30).background(
+              pale, in: RoundedRectangle(cornerRadius: 8))
+          }.buttonStyle(.plain)
+        }
+        Spacer(minLength: 0)
+        Menu {
+          Button("新对话") { newChat() }
+          Button("历史对话") {
+            historyOpen.toggle()
+            detailsOnly = false
+          }
+          Button(widePanel ? "标准宽度" : "加宽工作台") { widePanel.toggle() }
+        } label: {
+          Image(systemName: "list.bullet")
+        }.menuStyle(.borderlessButton).fixedSize()
+        iconButton("gearshape", "设置") {
+          document = nil
+          settingsOpen.toggle()
+        }
+        iconButton(
+          detailsOnly ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+          "切换面板大小"
+        ) {
+          if !detailsOnly { NSApp.keyWindow?.makeFirstResponder(nil) }
+          detailsOnly.toggle()
+        }
+        iconButton("sidebar.right", "收起工作台") {
+          NSApp.keyWindow?.makeFirstResponder(nil)
+          detailsOnly = false
+          sidebar = false
+        }
+      }.font(.system(size: 14)).padding(.horizontal, 10).padding(.vertical, 7)
+      ZStack {
+        content.opacity(settingsOpen || document != nil ? 0 : 1).allowsHitTesting(
+          !settingsOpen && document == nil
+        )
+        .accessibilityHidden(settingsOpen || document != nil)
+        if let doc = document {
+          DocumentPreview(file: doc, close: { document = nil }).id(doc.url)
+        } else if settingsOpen {
+          SettingsPanel(store: store, routineID: routineID, initialTab: initialTab) {
+            settingsOpen = false
+            routineID = nil
+            initialTab = 0
+          }.id(routineID ?? String(initialTab)).disabled(!sidebar)
+        }
+      }
+    }.frame(maxHeight: .infinity, alignment: .top)
+      .onChange(of: settingsOpen) { _, open in
+        if !open {
+          routineID = nil
+          initialTab = 0
+        }
+      }
+  }
 }
 
 private struct BunnyAvatar: View {
@@ -1755,6 +1377,13 @@ struct SettingsPanel: View {
   @State private var arguments: String
   @State private var warning = ""
   @State private var saving = false
+  private struct FormState: Equatable {
+    let revision: UInt64
+    let settings: Preferences
+    let arguments: String
+    let warning: String
+    let models: [String]
+  }
   private var modified: Bool { settings != store.state.settings }
   private func hasChanges(_ id: Int) -> Bool {
     let old = store.state.settings
@@ -1812,130 +1441,13 @@ struct SettingsPanel: View {
         Text(tabName("工具", 5)).tag(5)
         Text(tabName("显示", 4)).tag(4)
       }.pickerStyle(.segmented).labelsHidden()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 13) {
-          if tab == 1 {
-            PermissionsPanel(settings: $settings)
-          } else if tab == 2 {
-            Text("记忆单独保存").font(.caption).foregroundStyle(.secondary)
-            MemoryPanel(store: store)
-          } else if tab == 3 {
-            Text("定时任务单独保存").font(.caption).foregroundStyle(.secondary)
-            RoutinesPanel(store: store, selectedID: routineID)
-          } else if tab == 5 {
-            AgentTools(store: store, settings: $settings, onPreset: { arguments = $0 })
-          } else if tab == 4 {
-            Text("工作台").font(.headline)
-            Group {
-              Toggle(
-                "显示 Bunny 灵动岛",
-                isOn: Binding(get: { settings.showDock ?? false }, set: { settings.showDock = $0 }))
-              Toggle(
-                "未读消息和审批在程序坞提示",
-                isOn: Binding(
-                  get: { settings.notifyWhenReady ?? false }, set: { settings.notifyWhenReady = $0 }
-                ))
-              Divider()
-              Text("对话显示").font(.headline)
-              Toggle(
-                "在主对话中显示执行细节",
-                isOn: Binding(
-                  get: { settings.showEvents ?? false }, set: { settings.showEvents = $0 }))
-              Toggle(
-                "紧凑显示",
-                isOn: Binding(
-                  get: { settings.compactMessages ?? false }, set: { settings.compactMessages = $0 }
-                ))
-            }.toggleStyle(DeskSwitch())
-          } else {
-            VStack(spacing: 5) {
-              BunnyAvatar().frame(width: 49, height: 55)
-              Text("Bunny").font(.system(size: 16, weight: .medium))
-            }.frame(maxWidth: .infinity).padding(.bottom, 12)
-
-            Text("Bunny 助手模型 · 全局").font(.headline)
-            HStack {
-              SelectableModel(
-                hint: "跟随 Codex 默认", value: coordinator, models: store.modelCheck?.models ?? [])
-              effortPicker(
-                Binding(
-                  get: { settings.coordinatorEffort ?? "low" },
-                  set: { settings.coordinatorEffort = $0 }))
-            }
-            ConnectionStatus(store: store, model: coordinator)
-            Divider()
-            Text("任务执行器 · 全局").font(.headline)
-            HStack {
-              Picker("执行方式", selection: $settings.agent) {
-                Text("Codex").tag("codex")
-                Text("自定义程序").tag("custom")
-              }
-              Spacer()
-              if settings.agent == "custom" {
-                Menu("选择 Agent…") {
-                  Button("Gemini · agy") { preset("agy", "--sandbox\n--print\n{prompt}") }
-                  Button("Claude Code") { preset("claude", "-p\n{prompt}") }
-                  Button("Gemini CLI") { preset("gemini", "--sandbox\n-p\n{prompt}") }
-                  Button("OpenCode") { preset("opencode", "run\n{prompt}") }
-                  Divider()
-                  Button("本地回显测试") { preset("cat", "") }
-                }.fixedSize()
-              }
-            }
-            if settings.agent == "codex" {
-              Text("任务模型").font(.callout)
-              HStack {
-                SelectableModel(
-                  hint: "跟随 Codex 默认", value: $settings.model,
-                  models: store.modelCheck?.models ?? [])
-                effortPicker(
-                  Binding(get: { settings.taskEffort ?? "" }, set: { settings.taskEffort = $0 }))
-              }
-            }
-            if settings.agent == "custom" {
-              VStack(alignment: .leading, spacing: 4) {
-                Text("可执行文件")
-                TextField("输入绝对路径", text: $settings.command).textFieldStyle(.roundedBorder)
-              }
-              VStack(alignment: .leading, spacing: 4) {
-                Text("参数（每行一个）")
-                TextEditor(text: $arguments).font(.system(.body, design: .monospaced)).frame(
-                  height: 70
-                ).overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.1)))
-                Text("可用 {prompt} 和 {cwd}。省略 {prompt} 时使用标准输入，读取标准输出作为结果。").font(.caption)
-                  .foregroundStyle(.secondary)
-              }
-            }
-            VStack(alignment: .leading, spacing: 4) {
-              Text("默认项目目录")
-              HStack {
-                TextField("选择文件夹", text: $settings.directory).textFieldStyle(.roundedBorder)
-                Button("选择…") {
-                  let panel = NSOpenPanel()
-                  panel.canChooseDirectories = true
-                  panel.canChooseFiles = false
-                  if panel.runModal() == .OK {
-                    settings.directory = panel.url?.path ?? settings.directory
-                  }
-                }
-              }
-            }
-            Stepper("并行任务：\(settings.parallel)", value: $settings.parallel, in: 1...8)
-            Divider()
-            Button {
-              tab = 1
-            } label: {
-              HStack {
-                Label((settings.confirmationScope ?? "当前对话") + "权限", systemImage: "shield")
-                Spacer()
-                Text(settings.permissionLabel).foregroundStyle(
-                  .secondary)
-                Image(systemName: "chevron.right").font(.caption)
-              }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-          }
-          if !warning.isEmpty { Text(warning).foregroundStyle(.red) }
-        }.font(.system(size: 13)).padding(.horizontal, 4)
+      PanelHost(
+        key: tab,
+        input: FormState(
+          revision: store.snapshotVersion, settings: settings, arguments: arguments,
+          warning: warning, models: store.modelCheck?.models ?? [])
+      ) {
+        settingsPage
       }
       HStack {
         Spacer()
@@ -1984,6 +1496,133 @@ struct SettingsPanel: View {
       .onChange(of: arguments) { _, value in
         settings.arguments = value.components(separatedBy: .newlines).filter { !$0.isEmpty }
       }
+  }
+  private var settingsPage: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 13) {
+        if tab == 1 {
+          PermissionsPanel(settings: $settings)
+        } else if tab == 2 {
+          Text("记忆单独保存").font(.caption).foregroundStyle(.secondary)
+          MemoryPanel(store: store)
+        } else if tab == 3 {
+          Text("定时任务单独保存").font(.caption).foregroundStyle(.secondary)
+          RoutinesPanel(store: store, selectedID: routineID)
+        } else if tab == 5 {
+          AgentTools(store: store, settings: $settings, onPreset: { arguments = $0 })
+        } else if tab == 4 {
+          Text("工作台").font(.headline)
+          Group {
+            Toggle(
+              "显示 Bunny 灵动岛",
+              isOn: Binding(get: { settings.showDock ?? false }, set: { settings.showDock = $0 }))
+            Toggle(
+              "未读消息和审批在程序坞提示",
+              isOn: Binding(
+                get: { settings.notifyWhenReady ?? false }, set: { settings.notifyWhenReady = $0 }
+              ))
+            Divider()
+            Text("对话显示").font(.headline)
+            Toggle(
+              "在主对话中显示执行细节",
+              isOn: Binding(
+                get: { settings.showEvents ?? false }, set: { settings.showEvents = $0 }))
+            Toggle(
+              "紧凑显示",
+              isOn: Binding(
+                get: { settings.compactMessages ?? false }, set: { settings.compactMessages = $0 }
+              ))
+          }.toggleStyle(DeskSwitch())
+        } else {
+          VStack(spacing: 5) {
+            BunnyAvatar().frame(width: 49, height: 55)
+            Text("Bunny").font(.system(size: 16, weight: .medium))
+          }.frame(maxWidth: .infinity).padding(.bottom, 12)
+
+          Text("Bunny 助手模型 · 全局").font(.headline)
+          HStack {
+            SelectableModel(
+              hint: "跟随 Codex 默认", value: coordinator, models: store.modelCheck?.models ?? [])
+            effortPicker(
+              Binding(
+                get: { settings.coordinatorEffort ?? "low" },
+                set: { settings.coordinatorEffort = $0 }))
+          }
+          ConnectionStatus(store: store, model: coordinator)
+          Divider()
+          Text("任务执行器 · 全局").font(.headline)
+          HStack {
+            Picker("执行方式", selection: $settings.agent) {
+              Text("Codex").tag("codex")
+              Text("自定义程序").tag("custom")
+            }
+            Spacer()
+            if settings.agent == "custom" {
+              Menu("选择 Agent…") {
+                Button("Gemini · agy") { preset("agy", "--sandbox\n--print\n{prompt}") }
+                Button("Claude Code") { preset("claude", "-p\n{prompt}") }
+                Button("Gemini CLI") { preset("gemini", "--sandbox\n-p\n{prompt}") }
+                Button("OpenCode") { preset("opencode", "run\n{prompt}") }
+                Divider()
+                Button("本地回显测试") { preset("cat", "") }
+              }.fixedSize()
+            }
+          }
+          if settings.agent == "codex" {
+            Text("任务模型").font(.callout)
+            HStack {
+              SelectableModel(
+                hint: "跟随 Codex 默认", value: $settings.model,
+                models: store.modelCheck?.models ?? [])
+              effortPicker(
+                Binding(get: { settings.taskEffort ?? "" }, set: { settings.taskEffort = $0 }))
+            }
+          }
+          if settings.agent == "custom" {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("可执行文件")
+              TextField("输入绝对路径", text: $settings.command).textFieldStyle(.roundedBorder)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+              Text("参数（每行一个）")
+              TextEditor(text: $arguments).font(.system(.body, design: .monospaced)).frame(
+                height: 70
+              ).overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.black.opacity(0.1)))
+              Text("可用 {prompt} 和 {cwd}。省略 {prompt} 时使用标准输入，读取标准输出作为结果。").font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+          VStack(alignment: .leading, spacing: 4) {
+            Text("默认项目目录")
+            HStack {
+              TextField("选择文件夹", text: $settings.directory).textFieldStyle(.roundedBorder)
+              Button("选择…") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                if panel.runModal() == .OK {
+                  settings.directory = panel.url?.path ?? settings.directory
+                }
+              }
+            }
+          }
+          Stepper("并行任务：\(settings.parallel)", value: $settings.parallel, in: 1...8)
+          Divider()
+          Button {
+            tab = 1
+          } label: {
+            HStack {
+              Label((settings.confirmationScope ?? "当前对话") + "权限", systemImage: "shield")
+              Spacer()
+              Text(settings.permissionLabel).foregroundStyle(
+                .secondary)
+              Image(systemName: "chevron.right").font(.caption)
+            }.contentShape(Rectangle())
+          }.buttonStyle(.plain)
+        }
+        if !warning.isEmpty { Text(warning).foregroundStyle(.red) }
+      }.font(.system(size: 13)).padding(.horizontal, 4)
+    }
   }
   private func preset(_ name: String, _ args: String) {
     let home = NSHomeDirectory()
@@ -2034,6 +1673,67 @@ private struct StreamingReply: View {
         .frame(maxWidth: 560, alignment: .leading)
         .onChange(of: stream.text, initial: true) { _, _ in follow() }
         .background(pale, in: RoundedRectangle(cornerRadius: 19))
+    }
+  }
+}
+
+private struct ComposerContext: View {
+  let spaces: [Space]
+  @Binding var selectedSpace: String?
+  @Binding var attachments: [String]
+  let openFile: (URL) -> Void
+
+  @ViewBuilder private var selection: some View {
+    if let selected = spaces.first(where: { $0.id == selectedSpace }) {
+      Label(selected.name, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+        .help(selected.name)
+      Button {
+        selectedSpace = nil
+      } label: {
+        Image(systemName: "xmark")
+      }.buttonStyle(.plain).accessibilityLabel("取消关联事项")
+    }
+  }
+
+  var body: some View {
+    if attachments.isEmpty {
+      if !spaces.isEmpty {
+        // Keep the transcript viewport fixed while moving between projects.
+        HStack {
+          selection
+          Spacer(minLength: 0)
+        }
+        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 18)
+      }
+    } else {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack {
+          selection
+          ForEach(attachments, id: \.self) { path in
+            HStack(spacing: 3) {
+              Button {
+                openFile(URL(fileURLWithPath: path))
+              } label: {
+                HStack(spacing: 5) {
+                  AttachmentIcon(path: path, size: 34, fallback: "paperclip")
+                  Text(
+                    (path as NSString).lastPathComponent == "SKILL.md"
+                      ? URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
+                      : URL(fileURLWithPath: path).lastPathComponent
+                  )
+                  .lineLimit(1).truncationMode(.middle).frame(maxWidth: 190)
+                }
+              }.buttonStyle(.plain)
+              Button {
+                attachments.removeAll { $0 == path }
+              } label: {
+                Image(systemName: "xmark")
+              }.buttonStyle(.plain).accessibilityLabel(
+                "移除附件 " + (path as NSString).lastPathComponent)
+            }
+          }
+        }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+      }.fixedSize(horizontal: false, vertical: true)
     }
   }
 }

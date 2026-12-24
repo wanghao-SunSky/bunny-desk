@@ -120,7 +120,7 @@ struct EventRow: View {
 
 struct TaskActions: View {
   let task: Job
-  @ObservedObject var store: Store
+  let store: Store
   var body: some View {
     HStack(spacing: 9) {
       if task.state == "approval" {
@@ -142,20 +142,99 @@ struct TaskActions: View {
   }
 }
 
+// A page may be recycled before its owner returns to an unfinished follow-up.
+@MainActor final class FollowUpDrafts {
+  private struct Key: Hashable {
+    let conversation: String?
+    let task: String
+  }
+  private var entries = [Key: FollowUpDraft]()
+
+  func entry(conversation: String?, task: String) -> FollowUpDraft {
+    let key = Key(conversation: conversation, task: task)
+    if let draft = entries[key] { return draft }
+    let draft = FollowUpDraft()
+    entries[key] = draft
+    return draft
+  }
+}
+
+@MainActor final class FollowUpDraft: ObservableObject {
+  @Published var text = ""
+  @Published var files = [String]()
+  @Published var sending = false
+  @Published var feedback = ""
+}
+
+private struct FollowUpBar: View {
+  let store: Store
+  let taskID: String
+  @ObservedObject var input: FollowUpDraft
+  let navigate: (String) -> Void
+
+  private func send() {
+    let original = input.text
+    let text = original.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, !input.sending,
+      store.state.tasks.first(where: { $0.id == taskID })?.canContinue == true
+    else { return }
+    let files = input.files
+    input.sending = true
+    store.post(["kind": "follow", "id": taskID, "text": text, "files": files]) { error in
+      input.sending = false
+      input.feedback = error ?? ""
+      guard error == nil else { return }
+      if input.text == original { input.text = "" }
+      if input.files == files { input.files = [] }
+      if let id = store.state.tasks.first(where: { $0.id == taskID })?.successor { navigate(id) }
+    }
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      if !input.feedback.isEmpty { Text(input.feedback).foregroundStyle(.red) }
+      ForEach(input.files, id: \.self) { path in
+        HStack {
+          Text((path as NSString).lastPathComponent).lineLimit(1)
+          Spacer()
+          Button("移除") { input.files.removeAll { $0 == path } }
+        }.font(.caption)
+      }
+      HStack(alignment: .bottom, spacing: 7) {
+        iconButton("paperclip", "附加文件") {
+          let picker = NSOpenPanel()
+          picker.allowsMultipleSelection = true
+          if picker.runModal() == .OK {
+            for url in picker.urls where !input.files.contains(url.path) {
+              input.files.append(url.path)
+            }
+          }
+        }
+        TextField("继续这项任务…", text: $input.text, axis: .vertical).textFieldStyle(.plain)
+          .lineLimit(1...6).padding(.vertical, 7).onSubmit { send() }
+        Button(action: send) {
+          Image(systemName: "arrow.up").fontWeight(.semibold).frame(width: 28, height: 28)
+            .foregroundStyle(.white).background(
+              input.text.isEmpty ? Color.blue.opacity(0.22) : blue, in: Circle())
+        }.buttonStyle(.plain).disabled(
+          input.sending || input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
+        .accessibilityLabel("发送补充要求")
+      }.padding(7).overlay(RoundedRectangle(cornerRadius: 19).stroke(.black.opacity(0.09)))
+    }.padding(.horizontal, 14).padding(.bottom, 13).padding(.top, 9)
+  }
+}
+
 struct TaskDetail: View {
-  @ObservedObject var store: Store
+  let store: Store
   let task: Job
   let space: Space
   let back: () -> Void
   let openFile: (URL) -> Void
   let locate: (String) -> Void
   let navigate: (String) -> Void
-  @State private var draft = ""
-  @State private var additional = [String]()
-  @State private var sending = false
+  let followUp: FollowUpDraft
   @State private var expandSteps = false
   @State private var fullRequest = false
-  @State private var feedback = ""
   @State private var showVersions = true
   @State private var cancelling = false
   private func closeTask(_ state: String) {
@@ -165,20 +244,6 @@ struct TaskDetail: View {
   }
   private var otherTasks: [Job] {
     store.state.tasks.filter { $0.space == space.id && $0.id != task.id }
-  }
-  private func send() {
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty && !sending && task.canContinue else { return }
-    sending = true
-    store.post(["kind": "follow", "id": task.id, "text": text, "files": additional]) { error in
-      sending = false
-      feedback = error ?? ""
-      if error == nil {
-        draft = ""
-        additional = []
-        if let id = store.state.tasks.first(where: { $0.id == task.id })?.successor { navigate(id) }
-      }
-    }
   }
   var body: some View {
     VStack(spacing: 0) {
@@ -370,37 +435,7 @@ struct TaskDetail: View {
       }
       if task.continuing != nil { ProgressView("正在接续任务…").controlSize(.small).padding() }
       if task.canContinue {
-        VStack(alignment: .leading, spacing: 7) {
-          if !feedback.isEmpty { Text(feedback).foregroundStyle(.red) }
-          ForEach(additional, id: \.self) { path in
-            HStack {
-              Text((path as NSString).lastPathComponent).lineLimit(1)
-              Spacer()
-              Button("移除") { additional.removeAll { $0 == path } }
-            }.font(.caption)
-          }
-          HStack(alignment: .bottom, spacing: 7) {
-            iconButton("paperclip", "附加文件") {
-              let picker = NSOpenPanel()
-              picker.allowsMultipleSelection = true
-              if picker.runModal() == .OK {
-                for url in picker.urls where !additional.contains(url.path) {
-                  additional.append(url.path)
-                }
-              }
-            }
-            TextField("继续这项任务…", text: $draft, axis: .vertical).textFieldStyle(.plain)
-              .lineLimit(1...6).padding(.vertical, 7).onSubmit { send() }
-            Button(action: send) {
-              Image(systemName: "arrow.up").fontWeight(.semibold).frame(width: 28, height: 28)
-                .foregroundStyle(.white).background(
-                  draft.isEmpty ? Color.blue.opacity(0.22) : blue, in: Circle())
-            }.buttonStyle(.plain).disabled(
-              sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            )
-            .accessibilityLabel("发送补充要求")
-          }.padding(7).overlay(RoundedRectangle(cornerRadius: 19).stroke(.black.opacity(0.09)))
-        }.padding(.horizontal, 14).padding(.bottom, 13).padding(.top, 9)
+        FollowUpBar(store: store, taskID: task.id, input: followUp, navigate: navigate)
       }
     }.font(.system(size: 13)).onAppear { expandSteps = store.state.settings.showEvents == true }
   }
@@ -408,7 +443,11 @@ struct TaskDetail: View {
     _ text: String, files: [String], receipt: String?, originals: [String] = []
   ) -> some View {
     if !text.isEmpty {
-      MessageBody(text: shortExcerpt(text)).equatable().textSelection(.enabled).lineSpacing(4)
+      LazyVStack(alignment: .leading, spacing: 9) {
+        ForEach(RenderedDocument.parse(shortExcerpt(text))) { block in
+          DocumentRow(block: block)
+        }
+      }.textSelection(.enabled).lineSpacing(4)
     }
     ForEach(files, id: \.self) { path in
       Button {
