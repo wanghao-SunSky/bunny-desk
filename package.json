@@ -1,0 +1,17 @@
+{
+  "name": "bunny-desk",
+  "private": true,
+  "scripts": {
+    "test": "node Tests/flow.mjs && node Tests/edge.mjs && node Tests/context.mjs && node Tests/workbench.mjs && node Tests/acceptance.mjs && node Tests/responsiveness.mjs && bash scripts/markdown.sh",
+    "test:live": "node Tests/live.mjs && node Tests/live.mjs --gemini && node Tests/conversation.mjs && node Tests/prewarm.mjs",
+    "package": "bash scripts/package.sh",
+    "test:ui": "bash scripts/input.sh",
+    "install:mac": "bash scripts/install.sh",
+    "doctor": "node scripts/doctor.mjs",
+    "smoke": "node Tests/flow.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "prettier": "3.7.4"
+  }
+}

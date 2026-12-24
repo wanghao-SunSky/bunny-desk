@@ -1,0 +1,255 @@
+import AppKit
+import SwiftUI
+
+struct DocumentBlock: Identifiable {
+  var id: Int
+  var text = AttributedString()
+  var heading = 0
+  var quote = false
+  var rule = false
+  var language: String?
+  var indent = 0
+  var marker = ""
+  var rows: [[AttributedString]] = []
+  var plain: String { String(text.characters) }
+}
+
+final class RenderedDocument {
+  static let cache: NSCache<NSString, RenderedDocument> = {
+    let result = NSCache<NSString, RenderedDocument>()
+    result.totalCostLimit = 6_000_000
+    result.countLimit = 300
+    return result
+  }()
+  let blocks: [DocumentBlock]
+  init(_ blocks: [DocumentBlock]) { self.blocks = blocks }
+  static func parse(_ source: String) -> [DocumentBlock] {
+    if let doc = cache.object(forKey: source as NSString) { return doc.blocks }
+    guard
+      let parsed = try? AttributedString(
+        markdown: source,
+        options: .init(interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible))
+    else {
+      return [DocumentBlock(id: 0, text: AttributedString(source))]
+    }
+    var blocks: [DocumentBlock] = []
+    var seen = Set<Int>()
+    for run in parsed.runs {
+      let levels = run.presentationIntent?.components ?? []
+      var id = levels.first?.identity ?? 0
+      var row = 0
+      var col = 0
+      var table = false
+      var ordinal = 0
+      var depth = 0
+      var block = DocumentBlock(id: id)
+      for level in levels {
+        switch level.kind {
+        case .header(let level): block.heading = level
+        case .blockQuote: block.quote = true
+        case .thematicBreak: block.rule = true
+        case .codeBlock(let languageHint): block.language = languageHint ?? ""
+        case .listItem(let n):
+          if ordinal == 0 {
+            ordinal = n
+            block.marker = seen.insert(level.identity).inserted ? "•" : ""
+          }
+          depth += 1
+        case .orderedList: if depth == 1 && !block.marker.isEmpty { block.marker = "\(ordinal)." }
+        case .table:
+          table = true
+          id = level.identity
+          block.id = id
+        case .tableCell(let c): col = c
+        case .tableRow(let r): row = r
+        default: break
+        }
+      }
+      block.indent = max(0, depth - 1)
+      if blocks.last?.id != id { blocks.append(block) }
+      let i = blocks.count - 1
+      var piece = AttributedString(parsed[run.range])
+      piece.presentationIntent = nil
+      if let link = piece.link,
+        !["https", "http", "mailto"].contains(link.scheme?.lowercased() ?? "")
+      {
+        piece.link = nil
+      }
+      if let flags = run.inlinePresentationIntent {
+        if flags.contains(.softBreak) || flags.contains(.lineBreak) {
+          piece = AttributedString("\n")
+        }
+        if flags.contains(.code) {
+          piece.font = Font.system(.body, design: .monospaced)
+          piece.backgroundColor = Color.black.opacity(0.065)
+        }
+      }
+      if table {
+        while blocks[i].rows.count <= row { blocks[i].rows.append([]) }
+        while blocks[i].rows[row].count <= col { blocks[i].rows[row].append(AttributedString()) }
+        blocks[i].rows[row][col].append(piece)
+      } else {
+        if blocks[i].marker == "•" && blocks[i].text.characters.isEmpty {
+          let start = String(piece.characters.prefix(4)).lowercased()
+          if start == "[x] " || start == "[ ] " {
+            blocks[i].marker = start == "[x] " ? "☑" : "☐"
+            piece = AttributedString(piece.characters.dropFirst(4))
+          }
+        }
+        blocks[i].text.append(piece)
+      }
+    }
+    if blocks.isEmpty { blocks = [DocumentBlock(id: 0, text: AttributedString(source))] }
+    cache.setObject(
+      RenderedDocument(blocks), forKey: source as NSString,
+      cost: source.utf8.count * 6 + blocks.count * 160)
+    return blocks
+  }
+}
+
+struct MessageBody: View, Equatable {
+  let text: String
+  var user = false
+  var body: some View {
+    if user {
+      Text(verbatim: text)
+    } else {
+      VStack(alignment: .leading, spacing: 9) {
+        ForEach(RenderedDocument.parse(text)) { block in
+          DocumentRow(block: block)
+        }
+      }
+    }
+  }
+}
+
+struct DocumentRow: View {
+  @State private var didCopy = false
+  let block: DocumentBlock
+  var body: some View {
+    HStack(alignment: .top, spacing: 7) {
+      if !block.marker.isEmpty { Text(block.marker).foregroundStyle(.secondary).monospacedDigit() }
+      content.frame(alignment: .leading)
+    }.padding(.leading, CGFloat(min(5, block.indent)) * 15 + (block.quote ? 11 : 0))
+      .overlay(alignment: .leading) {
+        if block.quote { Capsule().fill(Color.secondary.opacity(0.35)).frame(width: 3) }
+      }
+      .fixedSize(horizontal: false, vertical: true)
+  }
+  @ViewBuilder var content: some View {
+    if block.rule {
+      Divider()
+    } else if let lang = block.language {
+      VStack(alignment: .leading, spacing: 7) {
+        HStack {
+          Text(lang.isEmpty ? "代码" : lang).foregroundStyle(.secondary)
+          Spacer()
+          Button {
+            copyText(block.plain)
+            didCopy = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { didCopy = false }
+          } label: {
+            Label(didCopy ? "已复制" : "复制", systemImage: didCopy ? "checkmark" : "doc.on.doc")
+          }.buttonStyle(.plain)
+        }.font(.caption)
+        ScrollView(.horizontal) {
+          Text(verbatim: block.plain.trimmingCharacters(in: .newlines))
+            .font(.system(size: 13, design: .monospaced)).fixedSize().textSelection(.enabled)
+        }
+      }.padding(12).background(Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+    } else if !block.rows.isEmpty {
+      ScrollView(.horizontal) {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+          ForEach(block.rows.indices, id: \.self) { i in
+            GridRow {
+              ForEach(block.rows[i].indices, id: \.self) { j in
+                Text(block.rows[i][j]).fontWeight(i == 0 ? .semibold : .regular)
+                  .padding(.horizontal, 12).padding(.vertical, 7).frame(
+                    maxWidth: 320, alignment: .leading)
+              }
+            }.background(
+              i == 0
+                ? Color.black.opacity(0.06) : i % 2 == 0 ? Color.black.opacity(0.025) : Color.clear)
+          }
+        }.fixedSize().clipShape(RoundedRectangle(cornerRadius: 7))
+          .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.black.opacity(0.12)))
+      }
+    } else if block.heading > 0 {
+      Text(block.text).font(
+        .system(size: [23, 20, 17, 16, 15, 15][min(5, block.heading - 1)], weight: .semibold))
+    } else {
+      Text(block.text)
+    }
+  }
+}
+
+func copyText(_ value: String) {
+  NSPasteboard.general.clearContents()
+  NSPasteboard.general.setString(value, forType: .string)
+}
+
+struct DocumentFile: Identifiable {
+  let url: URL
+  var id: URL { url }
+}
+struct DocumentPreview: View {
+  let file: DocumentFile
+  var close: (() -> Void)? = nil
+  @State private var copied = false
+  @State private var original = ""
+  @State private var source = false
+  @State private var rows: [DocumentBlock]?
+  @State private var error = ""
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 14) {
+        if close == nil { Text(file.url.lastPathComponent).font(.headline).lineLimit(1) }
+        Spacer()
+        Picker("", selection: $source) {
+          Text("预览").tag(false)
+          Text("源码").tag(true)
+        }
+        .pickerStyle(.segmented).frame(width: 130)
+        Button(copied ? "已复制" : "复制") {
+          copyText(original)
+          copied = true
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+        }.disabled(original.isEmpty)
+        Button("访达") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+        if let close { Button("关闭") { close() }.keyboardShortcut(.cancelAction) }
+      }.padding(16)
+      Divider()
+      if !error.isEmpty {
+        Text(error).padding()
+        Spacer()
+      } else if let rows {
+        ScrollView {
+          if source {
+            Text(verbatim: original).font(.system(.body, design: .monospaced)).frame(
+              maxWidth: .infinity, alignment: .leading
+            ).padding(24)
+          } else {
+            LazyVStack(alignment: .leading, spacing: 14) {
+              ForEach(rows) { DocumentRow(block: $0) }
+            }.padding(28).lineSpacing(5).font(.system(size: 15))
+          }
+        }.textSelection(.enabled)
+      } else {
+        Spacer()
+        ProgressView()
+        Spacer()
+      }
+    }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.white)
+      .task(id: file.id) {
+        let url = file.url
+        do {
+          let (raw, content) = try await Task.detached(priority: .userInitiated) {
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            return (raw, RenderedDocument.parse(raw))
+          }.value
+          original = raw
+          rows = content
+        } catch { self.error = error.localizedDescription }
+      }
+  }
+}

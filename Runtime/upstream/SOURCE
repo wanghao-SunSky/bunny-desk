@@ -1,0 +1,7 @@
+MiniMax-AI/minimax-code 0.8.5
+https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/assignment
+esbuild 0.28.2
+coordinator.txt: packages/local-runtime-v2/assets/agents/bunny/system-prompt.md lines 3-45
+Identity and principles, adapted for local branding, memory and questions via reply.
+assignments.js: assignment/initialize.ts, session-system/assignment-tasks/repo/transitions.ts, assignment/review-checks/{done-checks,review-plan}.ts and agent-core message protocol. Build via scripts/extract.cjs in the pinned checkout.
+context.js: packages/local-runtime-v2/src/service/bunny/{conversation-search/precheck,memory/file-store}.ts and dependencies, extracted by scripts/context.cjs with two Drizzle reads adapted to the desk message list.

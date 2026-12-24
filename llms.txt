@@ -1,0 +1,36 @@
+# Bunny Desk
+
+> Independent open-source macOS 14+ SwiftUI desktop implementation of MiniMax Code Bunny (v0.2.0, MIT). Shares core AI agent orchestration logic extracted from MiniMax-AI/minimax-code 0.8.5 and delegates tasks to existing local CLI agents.
+
+## Key Facts
+
+- Platform: macOS 14+ (source build requires Xcode Command Line Tools Swift 5.10+, Node.js 22.13+, npm; prebuilt release `Bunny-Desk-0.2.0-arm64.zip` is Apple Silicon with bundled Node 22, ad-hoc signed, unnotarized, with `SHA256SUMS`).
+- Local install: `git clone https://github.com/wanghao-SunSky/bunny-desk.git && cd bunny-desk && npm run doctor && npm run install:mac` (installs to `~/Applications/Bunny Desk.app`; `npm run package` outputs `dist/Bunny Desk.app`; manual runtime install: `npm ci --prefix Runtime --ignore-scripts`).
+- Architecture: From-scratch SwiftUI desktop app (Simplified Chinese UI), Codex coordinator adapter, CLI workers, local SQLite storage (`~/Library/Application Support/BunnyDesk/`, override via `BUNNY_DESK_PROFILE`), and Markdown reader.
+- Executors: Natural-language coordinator requires `codex login`; direct `/run` bypass skips the coordinator. Verified executors: Codex CLI, `agy` Gemini. Optional presets (CLI flags checked, live account tests pending): Claude Code, Gemini CLI, OpenCode. Custom non-interactive CLI: stdin/stdout, exit `0`, absolute path, one arg per line, `{prompt}`/`{cwd}`, no shell, pre-execution confirmation, testable with `/bin/cat`.
+- Tests: `npm ci --prefix Runtime --ignore-scripts && npm test` (synthetic regression), `npm run test:ui` (native UI), `npm run test:live` (manual live run with Codex and `agy`).
+- Non-goals: Not an official client, no closed-source UI, no bundled accounts/keys, no cloud sync, no official plugin platform, no general semantic guarantee beyond file-delivery checks with at most one rework pass.
+
+- Offline smoke test: `npm ci --prefix Runtime --ignore-scripts && npm run smoke`
+
+## Documentation
+
+- [README (English)](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.md): Project overview, installation, first use, agent adapters, troubleshooting, development, and license.
+- [README (Simplified Chinese)](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.zh-CN.md): Chinese documentation matching the English README.
+- [AGENTS.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/AGENTS.md): Concise setup, test, and maintenance guide for coding agents.
+- [RELEASE.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/RELEASE.md): v0.2.0 release notes, installation, security notes, and out-of-scope items.
+- [Workbench Screenshot](https://github.com/wanghao-SunSky/bunny-desk/blob/main/docs/workbench.png): Native SwiftUI desktop interface screenshot.
+
+## Upstream & Extraction
+
+- [MiniMax-AI/minimax-code 0.8.5](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967): Upstream commit for extracted orchestration modules (`initializeAssignments`, assignment state transitions, task reports, review plan, file checks, memory file store, conversation search precheck, coordinator prompt principles).
+- [scripts/extract.cjs](https://github.com/wanghao-SunSky/bunny-desk/blob/main/scripts/extract.cjs): Upstream extraction script.
+- [scripts/context.cjs](https://github.com/wanghao-SunSky/bunny-desk/blob/main/scripts/context.cjs): Context helper script.
+- [Runtime/upstream/SOURCE](https://github.com/wanghao-SunSky/bunny-desk/blob/main/Runtime/upstream/SOURCE): Upstream provenance record.
+- [Runtime/upstream/NOTICE](https://github.com/wanghao-SunSky/bunny-desk/blob/main/Runtime/upstream/NOTICE): Upstream notices.
+- [Runtime/upstream/LICENSE](https://github.com/wanghao-SunSky/bunny-desk/blob/main/Runtime/upstream/LICENSE): Upstream license text.
+
+## Releases
+
+- [GitHub Releases](https://github.com/wanghao-SunSky/bunny-desk/releases): Prebuilt Apple Silicon packages and `SHA256SUMS`.
+- [Repository Home](https://github.com/wanghao-SunSky/bunny-desk): Main GitHub repository.

@@ -1,0 +1,291 @@
+import AppKit
+import SwiftUI
+
+@MainActor final class EntryBuffer: ObservableObject {
+  @Published var text = ""
+  @Published var composing = false
+  @Published var height: CGFloat = 30
+  @Published var focus = 0
+  var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+  func fill(_ value: String) {
+    guard !composing else { return }
+    text = value
+    focus += 1
+  }
+}
+
+struct EntryBar: View {
+  @ObservedObject var buffer: EntryBuffer
+  let history: [String]
+  let permissions: () -> Void
+  let chooseFiles: () -> Void
+  let chooseProject: () -> Void
+  let send: (String) -> Void
+  @State private var addOpen = false
+  @StateObject private var voice = VoiceInput()
+  private var expanded: Bool { buffer.height > 30 }
+  private var ready: Bool { !buffer.composing && !buffer.trimmed.isEmpty }
+  private func submit() {
+    guard ready else { return }
+    voice.finish()
+    send(buffer.trimmed)
+  }
+  var body: some View {
+    ZStack(alignment: .bottom) {
+      MessageInput(buffer: buffer, history: history, submit: submit)
+        .frame(height: buffer.height)
+        .padding(.leading, expanded ? 6 : 42).padding(.trailing, expanded ? 6 : 104)
+        .padding(.bottom, expanded ? 30 : 0)
+      HStack(spacing: 0) {
+        Button {
+          addOpen.toggle()
+        } label: {
+          Image(systemName: "plus").font(.system(size: 16, weight: .medium))
+            .frame(width: 30, height: 30).background(Color(white: 0.955), in: Circle())
+        }.buttonStyle(.plain).help("添加文件或项目").accessibilityLabel("添加文件或项目")
+          .popover(isPresented: $addOpen, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 12) {
+              Button {
+                addOpen = false
+                chooseFiles()
+              } label: {
+                Label("添加文件…", systemImage: "paperclip")
+              }
+              Button {
+                addOpen = false
+                chooseProject()
+              } label: {
+                Label("关联项目…", systemImage: "folder")
+              }
+              Divider()
+              Button {
+                addOpen = false
+                if !buffer.text.hasPrefix("/run ") { buffer.fill("/run " + buffer.text) }
+              } label: {
+                Label("直接派单   /run", systemImage: "bolt")
+              }
+            }.frame(width: 155, alignment: .leading).buttonStyle(.plain).padding(14)
+          }
+        Spacer()
+        Button(action: permissions) { Image(systemName: "shield").frame(width: 30, height: 30) }
+          .buttonStyle(.plain).help("执行权限与模型").accessibilityLabel("执行权限与模型")
+        Button {
+          if voice.recording { voice.finish() } else { voice.start(buffer) }
+        } label: {
+          Image(systemName: voice.recording ? "stop.fill" : "mic").foregroundStyle(
+            voice.recording ? Color.red : .primary
+          ).frame(width: 30, height: 30)
+        }
+        .buttonStyle(.plain).help(voice.recording ? "停止听写" : "听写").accessibilityLabel(
+          voice.recording ? "停止听写" : "听写"
+        )
+        .alert(
+          "听写",
+          isPresented: Binding(get: { !voice.error.isEmpty }, set: { if !$0 { voice.error = "" } })
+        ) {
+          Button("好") { voice.error = "" }
+        } message: {
+          Text(voice.error)
+        }
+        Button(action: submit) {
+          Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.white).frame(width: 30, height: 30)
+            .background(
+              Color(red: 0.18, green: 0.62, blue: 1).opacity(ready ? 1 : 0.25), in: Circle())
+        }.buttonStyle(.plain).disabled(!ready).accessibilityLabel("发送")
+          .help("发送 ↩  ·  换行 ⇧↩")
+      }
+    }
+    .onDisappear { voice.finish() }
+    .padding(7)
+    .animation(.easeOut(duration: 0.14), value: expanded)
+    .background(.white, in: RoundedRectangle(cornerRadius: expanded ? 20 : 22))
+    .overlay(RoundedRectangle(cornerRadius: expanded ? 20 : 22).stroke(Color.black.opacity(0.09)))
+    .shadow(color: .black.opacity(0.075), radius: 20, y: 3)
+  }
+}
+
+private struct MessageInput: NSViewRepresentable {
+  @ObservedObject var buffer: EntryBuffer
+  var history: [String]
+  var submit: () -> Void
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = NSScrollView()
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.scrollerStyle = .overlay
+    scroll.autohidesScrollers = true
+    scroll.borderType = .noBorder
+    let view = InputTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
+    view.minSize = NSSize(width: 0, height: 30)
+    view.maxSize = NSSize(
+      width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    view.autoresizingMask = [.width]
+    view.isRichText = false
+    view.allowsUndo = true
+    view.isAutomaticQuoteSubstitutionEnabled = false
+    view.isAutomaticDashSubstitutionEnabled = false
+    view.isAutomaticTextReplacementEnabled = false
+    view.isAutomaticSpellingCorrectionEnabled = false
+    view.isContinuousSpellCheckingEnabled = false
+    view.setAccessibilityLabel("发消息给 Bunny")
+    view.drawsBackground = false
+    view.font = .systemFont(ofSize: 15)
+    view.textColor = .labelColor
+    view.textContainerInset = NSSize(width: 0, height: 5)
+    view.isVerticallyResizable = true
+    view.isHorizontallyResizable = false
+    view.textContainer?.lineFragmentPadding = 0
+    view.textContainer?.widthTracksTextView = true
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.minimumLineHeight = 21
+    paragraph.maximumLineHeight = 21
+    view.defaultParagraphStyle = paragraph
+    view.delegate = context.coordinator
+    let coordinator = context.coordinator
+    view.submit = { coordinator.parent.submit() }
+    view.history = { coordinator.parent.history }
+    view.hint = history.isEmpty ? "有想做的事，告诉 Bunny…" : "试试按 ↑ 调出历史记录"
+    view.measure = { [weak view] in
+      guard let view else { return }
+      coordinator.measure(view)
+    }
+    scroll.documentView = view
+    DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+    return scroll
+  }
+  func updateNSView(_ scroll: NSScrollView, context: Context) {
+    let coordinator = context.coordinator
+    coordinator.parent = self
+    guard let view = scroll.documentView as? InputTextView else { return }
+    let hint = history.isEmpty ? "有想做的事，告诉 Bunny…" : "试试按 ↑ 调出历史记录"
+    if view.hint != hint {
+      view.hint = hint
+      view.needsDisplay = true
+    }
+    if view.string != buffer.text && !view.hasMarkedText() {
+      view.historyIndex = -1
+      view.string = buffer.text
+      view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+      view.needsDisplay = true
+      if view.string.isEmpty { view.undoManager?.removeAllActions(withTarget: view) }
+      view.scheduleMeasure()
+    }
+    if coordinator.focus != buffer.focus {
+      coordinator.focus = buffer.focus
+      DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+    }
+  }
+  @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+    var parent: MessageInput
+    var focus = 0
+    init(_ parent: MessageInput) { self.parent = parent }
+    func measure(_ view: InputTextView) {
+      guard let width = view.enclosingScrollView?.contentSize.width, width > 100 else { return }
+      let buf = parent.buffer
+      if buf.composing != view.hasMarkedText() { buf.composing = view.hasMarkedText() }
+      if !view.hasMarkedText() && buf.text != view.string { buf.text = view.string }
+      // Always measure against the collapsed width so a wrapped line cannot toggle layouts forever.
+      let collapsedWidth = width - (buf.height > 30 ? 134 : 0)
+      let content = view.string as NSString
+      let style: [NSAttributedString.Key: Any] = [.font: view.font ?? .systemFont(ofSize: 15)]
+      let multiline =
+        content.length > 0
+        && (content.length > 256 || view.string.contains("\n")
+          || content.size(withAttributes: style).width > collapsedWidth - 2)
+      var height: CGFloat = 30
+      if multiline, let layout = view.layoutManager, let container = view.textContainer {
+        layout.ensureLayout(for: container)
+        height = min(
+          156,
+          max(
+            32,
+            ceil(max(layout.usedRect(for: container).height, layout.extraLineFragmentRect.maxY))
+              + 10))
+      }
+      if buf.height != height { buf.height = height }
+    }
+    func textDidChange(_ notification: Notification) {
+      guard let view = notification.object as? InputTextView else { return }
+      view.needsDisplay = true
+      measure(view)
+    }
+  }
+  final class InputTextView: NSTextView {
+    var hint = ""
+    var history: (() -> [String])?
+    var historyIndex = -1
+    var submit: (() -> Void)?
+    var measure: (() -> Void)?
+    private var scheduled = false
+    func scheduleMeasure() {
+      guard !scheduled else { return }
+      scheduled = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.scheduled = false
+        self.measure?()
+      }
+    }
+    override func setFrameSize(_ size: NSSize) {
+      let changed = size.width != frame.width
+      super.setFrameSize(size)
+      if changed { scheduleMeasure() }
+    }
+    override func draw(_ rect: NSRect) {
+      super.draw(rect)
+      guard string.isEmpty && !hasMarkedText() else { return }
+      let font = font ?? NSFont.systemFont(ofSize: 15)
+      (hint as NSString).draw(
+        at: NSPoint(x: 0, y: 5),
+        withAttributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor])
+    }
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+      super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+      measure?()
+      needsDisplay = true
+      scheduleMeasure()
+    }
+    override func unmarkText() {
+      super.unmarkText()
+      measure?()
+      needsDisplay = true
+      scheduleMeasure()
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+      if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+      super.mouseDown(with: event)
+    }
+    override func keyDown(with event: NSEvent) {
+      if !hasMarkedText()
+        && event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
+        let values = history?(), !values.isEmpty
+      {
+        if historyIndex >= values.count || (historyIndex >= 0 && values[historyIndex] != string) {
+          historyIndex = -1
+        }
+        if (event.keyCode == 126 && (string.isEmpty || historyIndex >= 0))
+          || (event.keyCode == 125 && historyIndex >= 0)
+        {
+          historyIndex = min(values.count - 1, historyIndex + (event.keyCode == 126 ? 1 : -1))
+          string = historyIndex < 0 ? "" : values[historyIndex]
+          setSelectedRange(NSRange(location: string.utf16.count, length: 0))
+          needsDisplay = true
+          measure?()
+          return
+        }
+      }
+      if (event.keyCode == 36 || event.keyCode == 76) && !hasMarkedText() {
+        if event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.option) {
+          insertNewlineIgnoringFieldEditor(nil)
+        } else if !event.isARepeat {
+          submit?()
+        }
+      } else {
+        super.keyDown(with: event)
+      }
+    }
+  }
+}
