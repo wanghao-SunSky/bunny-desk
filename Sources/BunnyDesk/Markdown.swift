@@ -192,24 +192,59 @@ struct DocumentFile: Identifiable {
   let url: URL
   var id: URL { url }
 }
+private final class LoadedDocument {
+  let source: String
+  let blocks: [DocumentBlock]
+  init(url: URL) throws {
+    source = try String(contentsOf: url, encoding: .utf8)
+    blocks = RenderedDocument.parse(source)
+  }
+}
+
+private struct SourceText: NSViewRepresentable {
+  let document: LoadedDocument
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = NSTextView.scrollableTextView()
+    let editor = scroll.documentView as! NSTextView
+    editor.isEditable = false
+    editor.isSelectable = true
+    editor.isRichText = false
+    editor.importsGraphics = false
+    editor.allowsUndo = false
+    editor.usesFindBar = true
+    editor.isAutomaticLinkDetectionEnabled = false
+    editor.isAutomaticDataDetectionEnabled = false
+    editor.textContainerInset = NSSize(width: 18, height: 20)
+    editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+    editor.string = document.source
+    editor.setSelectedRange(NSRange(location: 0, length: 0))
+    editor.setAccessibilityLabel("Markdown 源码")
+    return scroll
+  }
+  func updateNSView(_ scroll: NSScrollView, context: Context) {}
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+    proposal.replacingUnspecifiedDimensions()
+  }
+}
+
 struct DocumentPreview: View {
   let file: DocumentFile
   var close: (() -> Void)? = nil
   @State private var copied = false
-  @State private var original = ""
+  private var original: String { document?.source ?? "" }
   @State private var source = false
-  @State private var rows: [DocumentBlock]?
+  @State private var document: LoadedDocument?
   @State private var error = ""
   var body: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 14) {
+      HStack(spacing: 9) {
         if close == nil { Text(file.url.lastPathComponent).font(.headline).lineLimit(1) }
         Spacer()
         Picker("", selection: $source) {
           Text("预览").tag(false)
           Text("源码").tag(true)
         }
-        .pickerStyle(.segmented).frame(width: 130)
+        .pickerStyle(.segmented).frame(width: 108).accessibilityLabel("阅读模式")
         Button(copied ? "已复制" : "复制") {
           copyText(original)
           copied = true
@@ -217,23 +252,24 @@ struct DocumentPreview: View {
         }.disabled(original.isEmpty)
         Button("访达") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
         if let close { Button("关闭") { close() }.keyboardShortcut(.cancelAction) }
-      }.padding(16)
+      }.padding(.horizontal, 12).padding(.vertical, 14)
       Divider()
       if !error.isEmpty {
         Text(error).padding()
         Spacer()
-      } else if let rows {
-        ScrollView {
-          if source {
-            Text(verbatim: original).font(.system(.body, design: .monospaced)).frame(
-              maxWidth: .infinity, alignment: .leading
-            ).padding(24)
-          } else {
+      } else if let document {
+        // Keep both scroll views mounted. Measuring one selectable SwiftUI Text for the entire
+        // source would block the main thread and discard both positions on each switch.
+        ZStack {
+          ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-              ForEach(rows) { DocumentRow(block: $0) }
+              ForEach(document.blocks) { DocumentRow(block: $0) }
             }.padding(28).lineSpacing(5).font(.system(size: 15))
-          }
-        }.textSelection(.enabled)
+          }.textSelection(.enabled)
+            .opacity(source ? 0 : 1).allowsHitTesting(!source).accessibilityHidden(source)
+          SourceText(document: document)
+            .opacity(source ? 1 : 0).allowsHitTesting(source).accessibilityHidden(!source)
+        }.id(ObjectIdentifier(document))
       } else {
         Spacer()
         ProgressView()
@@ -242,14 +278,18 @@ struct DocumentPreview: View {
     }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.white)
       .task(id: file.id) {
         let url = file.url
+        document = nil
+        error = ""
+        source = false
+        copied = false
         do {
-          let (raw, content) = try await Task.detached(priority: .userInitiated) {
-            let raw = try String(contentsOf: url, encoding: .utf8)
-            return (raw, RenderedDocument.parse(raw))
+          let loaded = try await Task.detached(priority: .userInitiated) {
+            try LoadedDocument(url: url)
           }.value
-          original = raw
-          rows = content
-        } catch { self.error = error.localizedDescription }
+          if !Task.isCancelled { document = loaded }
+        } catch {
+          if !Task.isCancelled { self.error = error.localizedDescription }
+        }
       }
   }
 }
