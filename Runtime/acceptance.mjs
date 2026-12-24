@@ -14,7 +14,7 @@ import {
   deliverableReader,
   deliverableSize,
   encodeCriterion,
-} from "./upstream/assignments.js";
+} from "./upstream/review.js";
 
 const inspect = promisify(execFile);
 const extensions =

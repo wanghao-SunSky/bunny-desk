@@ -1,7 +1,24 @@
 MiniMax-AI/minimax-code 0.8.5
-https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/assignment
+https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967
 esbuild 0.28.2
-coordinator.txt: packages/local-runtime-v2/assets/agents/bunny/system-prompt.md lines 3-45
-Identity and principles, adapted for local branding, memory and questions via reply.
-assignments.js: assignment/initialize.ts, session-system/assignment-tasks/repo/transitions.ts, assignment/review-checks/{done-checks,review-plan}.ts and agent-core message protocol. Build via scripts/extract.cjs in the pinned checkout.
-context.js: packages/local-runtime-v2/src/service/bunny/{conversation-search/precheck,memory/file-store}.ts and dependencies, extracted by scripts/context.cjs with two Drizzle reads adapted to the desk message list.
+
+bunny/engine.mjs: local-runtime-v2 and agent-core, bundled by scripts/bundle-official.mjs.
+The desktop host supplies the provider and worker adapters. Bundling disables
+the default external transport. The original local engine implements the
+Bunny root, queue, worklines, assignments, session events, questions, memory
+and schedules. See bunny/source-files.json for the source and asset manifest,
+bunny/NOTICE, bunny/licenses and bunny/npm-THIRD-PARTY-NOTICES.txt for credits.
+bunny/assets/agents/bunny/system-prompt.md: upstream Bunny instructions.
+Runtime/provider.mjs selects the first-reply sections, encodes provider calls
+and scopes selected project history.
+
+review.js: done-checks.ts and review-plan.ts from
+packages/local-runtime-v2/src/service/assignment/review-checks. Built via
+scripts/extract.cjs in the pinned checkout for local delivery verification.
+context.js: packages/local-runtime-v2/src/service/bunny/{conversation-search/precheck,memory/file-store}.ts
+and dependencies, extracted by scripts/context.cjs with two Drizzle reads adapted to the desk message list.
+
+Desktop adapter: assignment/state/origin-routing.ts groups pending reports
+by conversation, project and request. Distinct desktop chats cannot share
+a reply. assignment/orchestration/status.service.ts accepts both forms of
+the background task list. See scripts/bundle-official.mjs.

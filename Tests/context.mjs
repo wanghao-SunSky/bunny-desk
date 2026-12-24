@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildContext, memoryForTurn } from "../Runtime/context.mjs";
+import {
+  buildContext,
+  memoryForTurn,
+  readMemory,
+} from "../Runtime/context.mjs";
 
 const state = {
   spaces: [
@@ -104,18 +108,14 @@ console.log("PASS long-message middle and older active work");
 const dir = await mkdtemp(join(tmpdir(), "desk-memory-"));
 try {
   let count = 0;
-  const turn = (text, space = "local", signal) =>
-    memoryForTurn(
-      dir,
-      { text, space, key: "turn-" + ++count, files: [] },
-      signal,
-    );
-  assert.equal((await turn("你还记住什么？")).reply, undefined);
-  assert.match((await turn("记住：周报用三段")).reply, /m-01/);
-  assert.match((await turn("记住：周报用三段")).reply, /m-01/);
-  assert.match((await turn("查看记忆")).reply, /m-01.*周报用三段/);
-  assert.doesNotMatch((await turn("查看记忆")).reply, /m-02/);
-  assert.match((await turn("写一份周报")).memory, /周报用三段/);
+  const edit = (action) => readMemory(dir, "local", action, "turn-" + ++count);
+  const turn = (space = "local", signal) =>
+    memoryForTurn(dir, { space, key: "message-" + ++count }, signal);
+  const add = (content) => edit({ action: "add", type: "倾向", content });
+  assert.equal((await turn()).memory, "");
+  assert.equal((await add("周报用三段"))[0].id, "m-01");
+  assert.equal((await add("周报用三段")).length, 1);
+  assert.match((await turn()).memory, /周报用三段/);
   const reloaded = await import("../Runtime/context.mjs?restart");
   const persisted = await reloaded.memoryForTurn(dir, {
     space: "local",
@@ -123,20 +123,24 @@ try {
     key: "reloaded",
   });
   assert.match(persisted.memory, /周报用三段/);
-  assert.doesNotMatch((await turn("写一份周报", "")).memory, /周报用三段/);
-  assert.doesNotMatch((await turn("写一份周报", "other")).memory, /周报用三段/);
-  assert.match((await turn("更新记忆 m-01 周报用两段")).reply, /m-01/);
-  assert.match((await turn("写一份周报")).memory, /周报用两段/);
-  assert.doesNotMatch((await turn("写一份周报")).memory, /周报用三段/);
-  assert.match((await turn("忘记 m-01")).reply, /m-01/);
-  assert.doesNotMatch((await turn("写一份周报")).memory, /周报/);
-  assert.match((await turn("记住：周报用两段")).reply, /遗忘|忘记/);
-  assert.match((await turn("记住：password=" + "123456")).reply, /密码|密钥/);
-  assert.doesNotMatch((await turn("查看记忆")).reply, /123456/);
-  await assert.rejects(turn("记住：任务已取消", "local", AbortSignal.abort()), {
+  assert.doesNotMatch((await turn("")).memory, /周报用三段/);
+  assert.doesNotMatch((await turn("other")).memory, /周报用三段/);
+  assert.equal(
+    (
+      await edit({ action: "update", entry_id: "m-01", content: "周报用两段" })
+    )[0].id,
+    "m-01",
+  );
+  assert.match((await turn()).memory, /周报用两段/);
+  assert.doesNotMatch((await turn()).memory, /周报用三段/);
+  assert.equal((await edit({ action: "forget", entry_id: "m-01" })).length, 0);
+  assert.doesNotMatch((await turn()).memory, /周报/);
+  await assert.rejects(add("周报用两段"), /forgotten/);
+  await assert.rejects(add("password=" + "123456"), /密码|密钥/);
+  assert.equal((await edit({ action: "list" })).length, 0);
+  await assert.rejects(turn("local", AbortSignal.abort()), {
     name: "AbortError",
   });
-  assert.doesNotMatch((await turn("查看记忆")).reply, /任务已取消/);
   console.log(
     "PASS Bunny memory add, dedup, list, scoped injection, update, forget, secret and cancellation guards",
   );

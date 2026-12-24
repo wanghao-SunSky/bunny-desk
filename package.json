@@ -2,13 +2,17 @@
   "name": "bunny-desk",
   "private": true,
   "scripts": {
-    "test": "node Tests/flow.mjs && node Tests/edge.mjs && node Tests/context.mjs && node Tests/workbench.mjs && node Tests/acceptance.mjs && node Tests/responsiveness.mjs && bash scripts/markdown.sh",
-    "test:live": "node Tests/live.mjs && node Tests/live.mjs --gemini && node Tests/conversation.mjs && node Tests/prewarm.mjs",
+    "test": "node Tests/permissions.mjs && node Tests/close.mjs && node Tests/backups.mjs && node Tests/legacy.mjs && node Tests/isolation.mjs && node Tests/reports.mjs --disconnect && node Tests/question-scope.mjs && node Tests/reports.mjs --failure && node Tests/reports.mjs --mixed && node Tests/recovery.mjs && node Tests/versions.mjs && node Tests/tools.mjs && node Tests/check-model.mjs && node Tests/history.mjs && node Tests/natural.mjs && node Tests/disconnected.mjs && node Tests/official-host.mjs && node Tests/bridge.mjs && node Tests/batch.mjs && node Tests/continuation.mjs && node Tests/schedule-tools.mjs && node Tests/schedule.mjs && node Tests/flow.mjs && node Tests/edge.mjs && node Tests/context.mjs && node Tests/workbench.mjs && node Tests/acceptance.mjs && node Tests/responsiveness.mjs && bash scripts/markdown.sh && bash scripts/library.sh && bash scripts/history.sh",
+    "test:live": "node Tests/check-model.mjs --live && node Tests/greeting.mjs && node Tests/live.mjs && node Tests/live.mjs --gemini && node Tests/conversation.mjs && node Tests/prewarm.mjs",
     "package": "bash scripts/package.sh",
-    "test:ui": "bash scripts/input.sh",
+    "release:mac": "bash scripts/release.sh",
+    "test:ui": "bash scripts/input.sh && bash scripts/reader.sh",
     "install:mac": "bash scripts/install.sh",
     "doctor": "node scripts/doctor.mjs",
-    "smoke": "node Tests/flow.mjs"
+    "smoke": "node Tests/flow.mjs",
+    "pretest": "node scripts/prepare-runtime.mjs",
+    "presmoke": "node scripts/prepare-runtime.mjs",
+    "test:reader": "bash scripts/reader.sh"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

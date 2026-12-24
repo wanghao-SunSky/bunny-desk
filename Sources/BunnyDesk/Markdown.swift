@@ -11,6 +11,11 @@ struct DocumentBlock: Identifiable {
   var indent = 0
   var marker = ""
   var rows: [[AttributedString]] = []
+  var continues = false
+  var codeSource: String?
+  var tableStart: Int?
+  var columnAlignments: [TextAlignment] = []
+  var columnWidths: [CGFloat] = []
   var plain: String { String(text.characters) }
 }
 
@@ -23,6 +28,17 @@ final class RenderedDocument {
   }()
   let blocks: [DocumentBlock]
   init(_ blocks: [DocumentBlock]) { self.blocks = blocks }
+  static func summary(_ source: String, limit: Int = 160) -> String {
+    let blocks = parse(String(source.prefix(limit * 3)))
+    let text = blocks.flatMap { block -> [String] in
+      if !block.rows.isEmpty {
+        return block.rows.map { $0.map { String($0.characters) }.joined(separator: " · ") }
+      }
+      return [block.plain]
+    }.flatMap { $0.components(separatedBy: .newlines) }.filter { !$0.isEmpty }.joined(
+      separator: " · ")
+    return String(text.prefix(limit))
+  }
   static func parse(_ source: String) -> [DocumentBlock] {
     if let doc = cache.object(forKey: source as NSString) { return doc.blocks }
     guard
@@ -56,7 +72,16 @@ final class RenderedDocument {
           }
           depth += 1
         case .orderedList: if depth == 1 && !block.marker.isEmpty { block.marker = "\(ordinal)." }
-        case .table:
+        case .table(let columns):
+          if blocks.last?.id != level.identity {
+            block.columnAlignments = columns.map { column in
+              switch column.alignment {
+              case .right: return .trailing
+              case .center: return .center
+              default: return .leading
+              }
+            }
+          }
           table = true
           id = level.identity
           block.id = id
@@ -72,6 +97,7 @@ final class RenderedDocument {
       piece.presentationIntent = nil
       if let link = piece.link,
         !["https", "http", "mailto"].contains(link.scheme?.lowercased() ?? "")
+          && !link.absoluteString.hasPrefix("#bunny/")
       {
         piece.link = nil
       }
@@ -104,6 +130,58 @@ final class RenderedDocument {
       RenderedDocument(blocks), forKey: source as NSString,
       cost: source.utf8.count * 6 + blocks.count * 160)
     return blocks
+  }
+}
+
+// Preserve each logical block in the parser. Only its screen representation is
+// paged, so a single code fence or table cannot force layout of the entire file.
+extension DocumentBlock {
+  func previewParts() -> [DocumentBlock] {
+    if rows.count > 24 {
+      let count = rows.map(\.count).max() ?? 0
+      var widths = Array(repeating: CGFloat(60), count: count)
+      for row in rows {
+        for (i, cell) in row.enumerated() where widths[i] < 270 {
+          let units = cell.characters.prefix(36).reduce(0) { $0 + ($1.isASCII ? 1 : 2) }
+          widths[i] = min(270, max(widths[i], CGFloat(units) * 8.2 + 26))
+        }
+      }
+      return stride(from: 0, to: rows.count, by: 8).map { index in
+        var part = self
+        part.continues = index > 0
+        part.tableStart = index
+        part.columnWidths = widths
+        part.rows = Array(rows[index..<min(rows.count, index + 8)])
+        return part
+      }
+    }
+    let chars = text.characters
+    let limit = language == nil ? 850 : 560
+    guard chars.index(chars.startIndex, offsetBy: limit, limitedBy: chars.endIndex) != nil else {
+      return [self]
+    }
+    var parts = [DocumentBlock]()
+    var start = chars.startIndex
+    let code = language == nil ? nil : plain
+    while start < chars.endIndex {
+      var end = chars.index(start, offsetBy: limit, limitedBy: chars.endIndex) ?? chars.endIndex
+      if end < chars.endIndex {
+        let middle = chars.index(start, offsetBy: limit / 3)
+        if let last = chars[middle..<end].lastIndex(where: {
+          $0 == "\n" || (code == nil && "。？！.、 ".contains($0))
+        }) {
+          end = chars.index(after: last)
+        }
+      }
+      var part = self
+      part.continues = !parts.isEmpty
+      if part.continues { part.marker = "" }
+      if parts.isEmpty { part.codeSource = code }
+      part.text = AttributedString(text[start..<end])
+      parts.append(part)
+      start = end
+    }
+    return parts
   }
 }
 
@@ -141,38 +219,54 @@ struct DocumentRow: View {
       Divider()
     } else if let lang = block.language {
       VStack(alignment: .leading, spacing: 7) {
-        HStack {
-          Text(lang.isEmpty ? "代码" : lang).foregroundStyle(.secondary)
-          Spacer()
-          Button {
-            copyText(block.plain)
-            didCopy = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { didCopy = false }
-          } label: {
-            Label(didCopy ? "已复制" : "复制", systemImage: didCopy ? "checkmark" : "doc.on.doc")
-          }.buttonStyle(.plain)
-        }.font(.caption)
+        if !block.continues {
+          HStack {
+            Text(lang.isEmpty ? "代码" : lang).foregroundStyle(.secondary)
+            Spacer()
+            Button {
+              copyText(block.codeSource ?? block.plain)
+              didCopy = true
+              DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { didCopy = false }
+            } label: {
+              Label(didCopy ? "已复制" : "复制", systemImage: didCopy ? "checkmark" : "doc.on.doc")
+            }.buttonStyle(.plain)
+          }.font(.caption)
+        }
         ScrollView(.horizontal) {
           Text(verbatim: block.plain.trimmingCharacters(in: .newlines))
             .font(.system(size: 13, design: .monospaced)).fixedSize().textSelection(.enabled)
         }
-      }.padding(12).background(Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+      }.padding(.horizontal, 12).padding(.vertical, block.continues ? 3 : 12)
+        .background(
+          Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: block.continues ? 0 : 10))
     } else if !block.rows.isEmpty {
       ScrollView(.horizontal) {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
           ForEach(block.rows.indices, id: \.self) { i in
             GridRow {
               ForEach(block.rows[i].indices, id: \.self) { j in
-                Text(block.rows[i][j]).fontWeight(i == 0 ? .semibold : .regular)
-                  .padding(.horizontal, 12).padding(.vertical, 7).frame(
-                    maxWidth: 320, alignment: .leading)
+                let axis =
+                  block.columnAlignments.indices.contains(j) ? block.columnAlignments[j] : .leading
+                let edge: Alignment =
+                  axis == .trailing ? .trailing : axis == .center ? .center : .leading
+                Text(block.rows[i][j]).multilineTextAlignment(axis).fontWeight(
+                  i == 0 && !block.continues ? .semibold : .regular
+                )
+                .padding(.horizontal, 12).padding(.vertical, 7).frame(
+                  maxWidth: 320, alignment: edge
+                ).frame(
+                  width: block.columnWidths.indices.contains(j) ? block.columnWidths[j] : nil,
+                  alignment: edge
+                ).gridColumnAlignment(edge.horizontal)
               }
             }.background(
-              i == 0
+              i == 0 && !block.continues
                 ? Color.black.opacity(0.06) : i % 2 == 0 ? Color.black.opacity(0.025) : Color.clear)
           }
-        }.fixedSize().clipShape(RoundedRectangle(cornerRadius: 7))
-          .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.black.opacity(0.12)))
+        }.fixedSize().clipShape(RoundedRectangle(cornerRadius: block.tableStart == nil ? 7 : 0))
+          .overlay(
+            RoundedRectangle(cornerRadius: block.tableStart == nil ? 7 : 0).stroke(
+              Color.black.opacity(0.12)))
       }
     } else if block.heading > 0 {
       Text(block.text).font(
@@ -191,13 +285,14 @@ func copyText(_ value: String) {
 struct DocumentFile: Identifiable {
   let url: URL
   var id: URL { url }
+  var inline: String?
 }
 private final class LoadedDocument {
   let source: String
   let blocks: [DocumentBlock]
-  init(url: URL) throws {
-    source = try String(contentsOf: url, encoding: .utf8)
-    blocks = RenderedDocument.parse(source)
+  init(file: DocumentFile) throws {
+    source = try file.inline ?? String(contentsOf: file.url, encoding: .utf8)
+    blocks = RenderedDocument.parse(source).flatMap { $0.previewParts() }
   }
 }
 
@@ -222,7 +317,8 @@ private struct SourceText: NSViewRepresentable {
     return scroll
   }
   func updateNSView(_ scroll: NSScrollView, context: Context) {}
-  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize?
+  {
     proposal.replacingUnspecifiedDimensions()
   }
 }
@@ -250,8 +346,14 @@ struct DocumentPreview: View {
           copied = true
           DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
         }.disabled(original.isEmpty)
-        Button("访达") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
-        if let close { Button("关闭") { close() }.keyboardShortcut(.cancelAction) }
+        if file.inline == nil {
+          Button {
+            NSWorkspace.shared.activateFileViewerSelecting([file.url])
+          } label: {
+            Label("在访达中显示", systemImage: "folder").labelStyle(.iconOnly)
+          }.help("在访达中显示").accessibilityLabel("在访达中显示")
+        }
+
       }.padding(.horizontal, 12).padding(.vertical, 14)
       Divider()
       if !error.isEmpty {
@@ -262,8 +364,11 @@ struct DocumentPreview: View {
         // source would block the main thread and discard both positions on each switch.
         ZStack {
           ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-              ForEach(document.blocks) { DocumentRow(block: $0) }
+            LazyVStack(alignment: .leading, spacing: 0) {
+              ForEach(document.blocks.indices, id: \.self) { i in
+                DocumentRow(block: document.blocks[i]).padding(
+                  .top, document.blocks[i].continues || i == 0 ? 0 : 14)
+              }
             }.padding(28).lineSpacing(5).font(.system(size: 15))
           }.textSelection(.enabled)
             .opacity(source ? 0 : 1).allowsHitTesting(!source).accessibilityHidden(source)
@@ -277,14 +382,14 @@ struct DocumentPreview: View {
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.white)
       .task(id: file.id) {
-        let url = file.url
+        let file = self.file
         document = nil
         error = ""
         source = false
         copied = false
         do {
           let loaded = try await Task.detached(priority: .userInitiated) {
-            try LoadedDocument(url: url)
+            try LoadedDocument(file: file)
           }.value
           if !Task.isCancelled { document = loaded }
         } catch {

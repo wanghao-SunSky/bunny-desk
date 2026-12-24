@@ -1,0 +1,8 @@
+Bunny Desk
+Copyright 2026 Bunny Desk contributors
+
+Bunny Desk is an independent desktop client. Its local orchestration engine
+incorporates code from MiniMax Code, Copyright 2026 MiniMax Code, under MIT.
+See Runtime/upstream/SOURCE for the upstream revision, build procedure and
+changes. The original license and notices are in Runtime/upstream and
+Runtime/upstream/bunny. Other bundled libraries retain their own licenses.

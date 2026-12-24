@@ -1,9 +1,13 @@
 {
+  "name": "bunny-desk-runtime",
+  "private": true,
   "dependencies": {
+    "better-sqlite3": "12.11.1",
     "gpt-tokenizer": "^3.4.0",
     "minimatch": "^10.2.6",
     "pino": "^10.4.0",
-    "pino-pretty": "^11.3.0"
+    "pino-pretty": "^11.3.0",
+    "smol-toml": "1.9.1"
   },
   "type": "module"
 }

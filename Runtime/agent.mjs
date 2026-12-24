@@ -1,27 +1,17 @@
+import { toolFlags } from "./tools.mjs";
 import {
   warmCoordinator,
+  inspectCoordinator,
   coordinate,
   closeCoordinator,
 } from "./coordinator.mjs";
 import { spawn } from "node:child_process";
-import { homedir } from "node:os";
-import { join, isAbsolute } from "node:path";
-import { existsSync, readFileSync, accessSync, constants } from "node:fs";
+import { basename, isAbsolute } from "node:path";
+import { accessSync, constants } from "node:fs";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 
-const schema = fileURLToPath(new URL("./route.json", import.meta.url));
-export const codex = [
-  process.env.BUNNY_CODEX_PATH,
-  ...(process.env.PATH || "")
-    .split(":")
-    .filter((p) => p.startsWith("/"))
-    .map((p) => join(p, "codex")),
-  join(homedir(), ".local/bin/codex"),
-  "/opt/homebrew/bin/codex",
-  "/usr/local/bin/codex",
-  "/Applications/Codex.app/Contents/Resources/codex",
-].find((p) => p && isAbsolute(p) && existsSync(p));
+import { codex } from "./executable.mjs";
+export { codex };
 export function flags(worker, settings) {
   const opts = [
     "notify=[]",
@@ -38,19 +28,15 @@ export function flags(worker, settings) {
     : settings.coordinatorEffort || "low";
   if (["low", "medium", "high", "xhigh"].includes(effort))
     opts.push("model_reasoning_effort=" + JSON.stringify(effort));
-  if (!worker) opts.push("features.shell_tool=false", 'web_search="disabled"');
-  else opts.push('web_search="live"');
-  const file = join(
-    process.env.CODEX_HOME || join(homedir(), ".codex"),
-    "config.toml",
-  );
-  if (existsSync(file)) {
-    for (const [, id] of readFileSync(file, "utf8").matchAll(
-      /^\s*\[\s*mcp_servers\s*\.\s*["']?([\w-]+)/gm,
-    ))
-      opts.push("mcp_servers." + id + ".enabled=false");
-  }
+  if (!worker) opts.push("features.shell_tool=false");
+  opts.push(...toolFlags(worker, settings));
   return opts.flatMap((x) => ["-c", x]);
+}
+// Custom agents may echo user input and credentials on stderr.
+function commandFailure(command, code, stderr) {
+  if (basename(command) === "gemini" && stderr.includes("UNSUPPORTED_CLIENT"))
+    return "Gemini CLI 执行失败（UNSUPPORTED_CLIENT）。当前账号可尝试在「设置 → 执行」选择「Gemini · agy」。";
+  return "外部 Agent 未返回结果，退出码 " + code;
 }
 export function validCommand(settings) {
   if (settings.agent === "custom") {
@@ -64,14 +50,34 @@ export function validCommand(settings) {
   }
 }
 const children = new Set();
+export async function checkModel(settings, cwd, model) {
+  try {
+    const status = await inspectCoordinator(
+      { command: codex, flags: flags(false, settings), cwd },
+      model,
+    );
+    return { ...status, requested: model };
+  } catch (error) {
+    return {
+      requested: model,
+      connected: false,
+      models: [],
+      detail: error.message,
+    };
+  }
+}
 export function preparePlanner(settings, cwd) {
   if (!codex || process.env.BUNNY_SKIP_PREWARM === "1") return;
-  warmCoordinator({
-    command: codex,
-    flags: flags(false, settings),
-    cwd,
-    settings,
-  });
+  try {
+    warmCoordinator({
+      command: codex,
+      flags: flags(false, settings),
+      cwd,
+      settings,
+    });
+  } catch {
+    return;
+  }
 }
 export function terminateAll() {
   closeCoordinator();
@@ -85,17 +91,19 @@ const describe = {
   reasoning: "正在分析任务",
 };
 export async function execute(options) {
-  if (options.kind === "plan" && codex) {
-    try {
-      return await coordinate({
-        ...options,
-        command: codex,
-        schema,
-        flags: flags(false, options.settings),
-      });
-    } catch (error) {
-      if (!error.beforeTurn || options.signal?.aborted) throw error;
-    }
+  if (options.kind === "plan") {
+    if (!codex)
+      throw Object.assign(
+        Error(
+          "未找到 Codex CLI。请安装并登录，或用 /run 直派给已经配置的执行器。",
+        ),
+        { code: "CODEX_DISCONNECTED" },
+      );
+    return coordinate({
+      ...options,
+      command: codex,
+      flags: flags(false, options.settings),
+    });
   }
   return await executeCLI(options);
 }
@@ -103,14 +111,15 @@ function executeCLI({
   prompt,
   cwd,
   settings,
-  kind = "worker",
   thread,
   signal,
   onUpdate = () => {},
   onThread = () => {},
+  onModel = () => {},
   onFile = () => {},
+  onEvent = () => {},
 }) {
-  const custom = kind === "worker" && settings.agent === "custom";
+  const custom = settings.agent === "custom";
   let command = codex,
     args,
     stdin = prompt;
@@ -123,24 +132,19 @@ function executeCLI({
     if (settings.arguments.some((x) => x.includes("{prompt}"))) stdin = "";
   } else {
     if (!command) throw Error("未找到 Codex CLI。");
-    const worker = kind === "worker";
     args = [
-      ...flags(worker, settings),
+      ...flags(true, settings),
       "exec",
       "--json",
       "--skip-git-repo-check",
       "-C",
       cwd,
       "--sandbox",
-      worker && settings.writable ? "workspace-write" : "read-only",
+      settings.writable ? "workspace-write" : "read-only",
     ];
-    const model = worker
-      ? settings.model
-      : settings.coordinatorModel || settings.model;
+    const model = settings.model;
     if (model) args.push("-m", model);
-    if (kind === "plan") args.push("--output-schema", schema);
-    if (!worker) args.push("--ephemeral");
-    if (worker && thread) args.push("resume", thread);
+    if (thread) args.push("resume", thread);
     args.push("-");
   }
   return new Promise((resolve, reject) => {
@@ -172,13 +176,10 @@ function executeCLI({
       }
     };
     children.add(stop);
-    const timeout = setTimeout(
-      () => {
-        failure = "执行超时";
-        stop();
-      },
-      kind === "worker" ? 3600000 : 120000,
-    );
+    const timeout = setTimeout(() => {
+      failure = "执行超时";
+      stop();
+    }, 3600000);
     signal?.addEventListener("abort", stop, { once: true });
     p.stdin.on("error", () => {});
     p.stderr.setEncoding("utf8").on("data", (x) => {
@@ -201,11 +202,47 @@ function executeCLI({
         } catch {
           return;
         }
+        if (
+          ["thread.started", "turn.started", "turn.completed"].includes(
+            event.type,
+          ) &&
+          typeof event.model === "string" &&
+          event.model.trim()
+        )
+          onModel(event.model);
         const item = event.item;
+        if (
+          describe[item?.type] &&
+          item.type !== "reasoning" &&
+          (event.type === "item.started" || event.type === "item.completed")
+        ) {
+          const end = event.type === "item.completed";
+          const details =
+            item.type === "file_change"
+              ? (item.changes ?? []).map((c) => c.path).join("\n")
+              : item.type === "mcp_tool_call"
+                ? [item.server, item.tool].filter(Boolean).join(" · ")
+                : item.type === "web_search"
+                  ? item.query
+                  : item.command;
+          const detail = String(details || "")
+            .replace(
+              /(Bearer |sk-|key=|password=|token=|secret=)\S+/gi,
+              "[已隐藏]",
+            )
+            .slice(0, 900);
+          onEvent({
+            id: item.id,
+            kind: item.type,
+            stage: end ? "finished" : "started",
+            detail,
+            exitCode: item.exit_code,
+            status: item.status,
+          });
+        }
         if (event.type === "thread.started" && event.thread_id)
           onThread(event.thread_id);
-        if (event.type === "turn.started")
-          onUpdate(kind === "plan" ? "正在整理思路" : "已开始处理");
+        if (event.type === "turn.started") onUpdate("已开始处理");
         if (event.type === "error" && /reconnecting/i.test(event.message))
           onUpdate("正在重新连接");
         if (event.type === "item.started" && describe[item?.type])
@@ -246,7 +283,7 @@ function executeCLI({
           (stopped
             ? "已停止"
             : custom
-              ? "外部 Agent 未返回结果，退出码 " + code
+              ? commandFailure(command, code, stderr)
               : stderr.split("\n").filter(Boolean).at(-1) ||
                 "Codex 未返回结果，请检查登录与模型设置。");
         reject(

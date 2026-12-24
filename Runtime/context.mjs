@@ -8,71 +8,46 @@ import {
   redactMemorySecrets,
 } from "./upstream/context.js";
 
-function memoryAction(text) {
-  if (/^(?:查看|列出)(?:我的|全部)?记忆[。！!？?]?$/.test(text))
-    return { action: "list" };
-  const add = /^(?:请|帮我)?记住[：:\s]+([\s\S]+)$/.exec(text);
-  if (add) return { action: "add", type: "倾向", content: add[1].trim() };
-  const update = /^(?:更新|修改)记忆\s*(m-\d+)[：:\s]+([\s\S]+)$/.exec(text);
-  if (update)
-    return { action: "update", entry_id: update[1], content: update[2].trim() };
-  const forget = /^(?:忘记|遗忘|删除)(?:记忆)?\s*(m-\d+)[。！!]?$/.exec(text);
-  if (forget) return { action: "forget", entry_id: forget[1] };
-}
-
 // Serialise mutations for each data directory, including the read/modify/write
 // performed by the upstream file store when it reconciles external edits.
 const stores = new Map();
 export async function memoryForTurn(cwd, input, signal) {
   signal?.throwIfAborted();
-  const action = memoryAction(input.text);
   const scope = input.space ? "space-" + input.space : "main";
   if (!/^[-\w]+$/.test(scope)) throw Error("事项 ID 不正确。");
   const dir = join(cwd, scope);
-  if (!action && !existsSync(dir)) return { memory: "" };
+  if (!existsSync(dir)) return { memory: "" };
   if (!stores.has(dir)) stores.set(dir, new BunnyMemoryFileStore(dir));
   const store = stores.get(dir);
-  if (!action) return { memory: await store.renderBunnyMemory() };
-  const location = input.space ? "当前事项" : "主对话";
-  if (action.action === "list") {
-    const files = await store.withLock(() => store.reconcile());
-    const rows = parseMemory(files["MEMORY.md"]).map(
-      (e) =>
-        e.id +
-        "　" +
-        e.content +
-        (e.status === "有效" ? "" : "（" + e.status + "）"),
-    );
-    return {
-      reply: rows.length
-        ? location + "的记忆\n" + rows.join("\n")
-        : location + "还没有记忆。",
-    };
+  return { memory: await store.renderBunnyMemory() };
+}
+
+export async function readMemory(cwd, space, action, key, desk) {
+  if (!["list", "add", "update", "forget"].includes(action?.action))
+    throw Error("请选择记忆操作。");
+  const data = {
+    action: action.action,
+    entry_id: action.entry_id,
+    content: action.content?.trim(),
+    type: action.type || "倾向",
+  };
+  if (data.content && redactMemorySecrets(data.content).hitCount)
+    throw Error("未写入记忆，请移除密码或密钥。");
+  if (data.content?.length > 2000) throw Error("单条记忆最多 2000 字。");
+  if (!space) {
+    const text = await desk.request("memory", data);
+    return parseMemory(text);
   }
-  if (action.content && redactMemorySecrets(action.content).hitCount)
-    return { reply: "未写入记忆，请移除密码或密钥。" };
-  if (action.content?.length > 2000)
-    return { reply: "请将单条记忆缩短到 2000 字以内。" };
-  try {
-    const { entry, duplicate } = await store.remember(
-      { ...action, basis: "用户原话" },
-      "mvs_" + scope + "/" + input.key,
+  const dir = join(cwd, "space-" + space);
+  if (!stores.has(dir)) stores.set(dir, new BunnyMemoryFileStore(dir));
+  const store = stores.get(dir);
+  if (data.action !== "list")
+    await store.remember(
+      { ...data, basis: "用户原话" },
+      "mvs_space-" + space + "/" + key,
     );
-    const verb = duplicate
-      ? "已有这条记忆"
-      : action.action === "forget"
-        ? "已忘记"
-        : action.action === "add"
-          ? "已记住"
-          : "已更新";
-    return { reply: location + " · " + verb + " " + entry.id };
-  } catch (error) {
-    if (error.message === "Memory entry not found")
-      return { reply: location + "没有这条记忆。" };
-    if (error.message.startsWith("Remove the forgotten rule"))
-      return { reply: "这条内容已被标记为遗忘，未重新写入。" };
-    throw error;
-  }
+  const files = await store.withLock(() => store.reconcile());
+  return parseMemory(files["MEMORY.md"]);
 }
 
 function clip(text = "", length = 300) {
@@ -193,12 +168,16 @@ function briefs(state, input) {
 
 export function buildContext(state, input) {
   const messages = [];
-  for (const m of state.messages) {
+  for (const [index, m] of state.messages.entries()) {
     if (m.id === input.key) break;
     if (m.time > input.time || (input.space && input.space !== m.space))
       continue;
     if (input.space && m.relatedSpaces?.length > 1) continue;
-    if (m.memoryReply || (m.role === "user" && memoryAction(m.text))) continue;
+    if (
+      m.memoryReply ||
+      (m.role === "user" && state.messages[index + 1]?.memoryReply)
+    )
+      continue;
     messages.push(m);
   }
   const short = (m) => [m.role, clip(m.text, 900)];

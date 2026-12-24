@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 // Keep the process hot, never the conversation. A slot owns one unused or
@@ -8,7 +7,10 @@ const servers = new Set();
 let current;
 const stopped = () =>
   Object.assign(new Error("已停止"), { name: "AbortError" });
-const unavailable = () => new Error("Bunny 助手连接已断开。");
+const unavailable = () =>
+  Object.assign(new Error("本机 Codex 连接已断开。"), {
+    code: "CODEX_DISCONNECTED",
+  });
 function safeError(text) {
   return new Error(
     String(text || "助手未能完成本次请求。")
@@ -95,6 +97,7 @@ class Coordinator {
       ephemeral: true,
     });
     if (!result?.thread?.id) throw unavailable();
+    this.resolvedModel = result.model || this.model;
     return result.thread.id;
   }
   prepare(previousThread) {
@@ -105,8 +108,10 @@ class Coordinator {
       : this.open(true);
     this.ready.catch((error) => this.close(error));
   }
-  run(threadId, { prompt, settings, onUpdate, onPreview, schema }) {
-    const outputSchema = JSON.parse(readFileSync(schema, "utf8"));
+  run(
+    threadId,
+    { prompt, settings, onUpdate, onPreview, onReceipt, schema: outputSchema },
+  ) {
     const effort = settings.coordinatorEffort || "low";
     return new Promise((resolve, reject) => {
       let reply,
@@ -120,10 +125,17 @@ class Coordinator {
           switch (method) {
             case "turn/started":
               this.turn.id = p.turn.id;
+              onReceipt?.({
+                providerTurn: p.turn.id,
+                model: this.resolvedModel,
+              });
               onUpdate?.("正在整理思路");
               break;
             case "item/agentMessage/delta":
-              if (!streaming) onUpdate?.("正在组织回复");
+              if (!streaming) {
+                onReceipt?.({ phase: "first" });
+                onUpdate?.("正在组织回复");
+              }
               streaming = true;
               if (onPreview && typeof p.delta === "string") {
                 partial += p.delta;
@@ -142,7 +154,24 @@ class Coordinator {
             case "error":
               if (p.willRetry) onUpdate?.("正在重新连接");
               break;
+            case "thread/tokenUsage/updated": {
+              const tokens = p.tokenUsage?.last;
+              if (
+                tokens &&
+                Number.isSafeInteger(tokens.inputTokens) &&
+                Number.isSafeInteger(tokens.outputTokens)
+              )
+                onReceipt?.({
+                  usage: {
+                    input: tokens.inputTokens,
+                    output: tokens.outputTokens,
+                    cached: tokens.cachedInputTokens,
+                  },
+                });
+              break;
+            }
             case "turn/completed":
+              onReceipt?.({ phase: "completed" });
               if (p.turn.status === "completed" && reply?.trim())
                 resolve(reply);
               else reject(safeError(p.turn.error?.message));
@@ -190,7 +219,7 @@ class Coordinator {
 }
 
 function acquire(opts, warmOnly = false) {
-  const model = opts.settings.coordinatorModel || opts.settings.model;
+  const model = opts.settings.coordinatorModel ?? opts.settings.model;
   const key = JSON.stringify([opts.command, opts.flags, opts.cwd, model]);
   if (current?.key === key && (!current.busy || warmOnly)) return current;
   if (current && !current.busy) current.close();
@@ -265,5 +294,28 @@ export function partialReply(raw) {
     );
   } catch {
     return "";
+  }
+}
+
+// An isolated handshake must never cancel an in-flight turn, change the
+// planner's selected model, or send a chat to test a local executable.
+export async function inspectCoordinator(options, model) {
+  if (!options.command) throw Error("未找到 Codex CLI。");
+  const probe = new Coordinator("probe", options, model);
+  try {
+    await probe.ready;
+    const listing = await probe
+      .request("model/list", { limit: 100 })
+      .catch(() => null);
+    const models = [
+      ...new Set(
+        (listing?.data || [])
+          .map((item) => item.model ?? item.id)
+          .filter((id) => typeof id === "string" && id.length > 0),
+      ),
+    ];
+    return { connected: true, model: probe.resolvedModel, models };
+  } finally {
+    probe.close(stopped());
   }
 }

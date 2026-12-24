@@ -1,8 +1,18 @@
+import { calendar } from "./routines.mjs";
+import {
+  acquireProfile,
+  checkProject,
+  checkProjects,
+  backups,
+  recoverProfile,
+  exchangeProfile,
+  validateAction,
+} from "./backups.mjs";
+import { toolInventory, enabledToolNames } from "./tools.mjs";
+import { historyAction, reconcileArchives } from "./history.mjs";
 import { DatabaseSync } from "node:sqlite";
 import {
   mkdirSync,
-  copyFileSync,
-  constants,
   statSync,
   realpathSync,
   writeFileSync,
@@ -11,8 +21,6 @@ import {
 import { join, basename } from "node:path";
 import { randomUUID as uuid } from "node:crypto";
 import { createInterface } from "node:readline";
-import { initializeAssignments } from "./upstream/assignments.js";
-import { sessionEvents, taskRepository } from "./assignment-ports.mjs";
 import {
   expectedFiles,
   criteriaFor,
@@ -22,13 +30,24 @@ import {
 import {
   execute,
   validCommand,
+  codex,
+  checkModel,
   terminateAll,
   preparePlanner,
 } from "./agent.mjs";
-import { plan } from "./plan.mjs";
+import { connectDesk } from "./desk.mjs";
+import {
+  changeFiles,
+  importFile,
+  visibleReferences,
+  freezeDelivery,
+} from "./library.mjs";
+import { readMemory } from "./context.mjs";
 process.umask(0o077);
-const home = process.argv[2];
-mkdirSync(home, { recursive: true });
+mkdirSync(process.argv[2], { recursive: true });
+const home = realpathSync(process.argv[2]);
+if (!acquireProfile(home)) await new Promise(() => {});
+recoverProfile(home);
 const db = new DatabaseSync(join(home, "desk.sqlite"));
 db.exec(
   "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS desk(id INTEGER PRIMARY KEY,body TEXT NOT NULL)",
@@ -42,10 +61,7 @@ const state = JSON.parse(
   spaces: [],
   pending: [],
   seen: [],
-  sessions: {
-    root: { sessionId: "root", agentName: "bunny", sessionType: "root" },
-  },
-  assignments: {},
+  sessions: {},
   settings: {
     agent: "codex",
     command: "",
@@ -56,23 +72,27 @@ const state = JSON.parse(
     parallel: 3,
   },
 };
-const now = Date.now,
-  root = state.sessions.root;
+state.settings.coordinatorModel ??= state.settings.model || "";
+// The V2 root serves multiple desktop conversations. An execution grant is
+// local to one chat and must not elevate the shared root or the next chat.
+state.chatPermissions ??= {};
+if (state.settings.permission && state.settings.permission !== "follow") {
+  state.chatPermissions[state.conversation || "main"] ??=
+    state.settings.permission;
+}
+delete state.settings.permission;
+function settingsFor(conversation) {
+  return {
+    ...state.settings,
+    permission: state.chatPermissions[conversation || "main"] ?? "follow",
+  };
+}
+const now = Date.now;
 const job = (id) => state.tasks.find((j) => j.id === id);
 const space = (id) => state.spaces.find((s) => s.id === id);
 const live = (t) =>
   ["queued", "running", "review", "approval"].includes(t.state);
-const statusText = {
-  approval: "等待批准",
-  queued: "排队中",
-  running: "进行中",
-  review: "核对中",
-  done: "已完成",
-  stopped: "已停止",
-  failed: "执行失败",
-  interrupted: "已中断",
-};
-function message(text, task, role = "assistant", id = uuid(), ref) {
+function message(text, task, role = "system", id = uuid(), ref) {
   state.messages.push({
     id,
     conversation: task?.conversation ?? state.conversation ?? "main",
@@ -82,8 +102,44 @@ function message(text, task, role = "assistant", id = uuid(), ref) {
     task: task?.id,
     space: task?.space || ref || undefined,
   });
+  return state.messages.at(-1);
+}
+for (const t of state.tasks) {
+  if (!t.receipt)
+    t.receipt = t.files.find(
+      (f) =>
+        basename(f) === "result.md" &&
+        basename(join(f, "..")).startsWith("receipt-"),
+    );
+  if (!t.messageId && t.state === "done" && t.result) {
+    const prior = state.messages.findLast(
+      (m) =>
+        m.task === t.id &&
+        (m.text === t.result ||
+          m.text === t.result.slice(0, 4400) + "\n\n完整结果见右侧事项资料。"),
+    );
+    if (prior) {
+      t.messageId = prior.id;
+      prior.files ??= [...t.files];
+      prior.source ??= { kind: "worker", model: t.agent, turn: t.turn };
+    }
+  }
+}
+for (const m of state.messages) {
+  if (m.role === "assistant" && !m.source) m.source = { kind: "legacy" };
 }
 let focusMessage;
+const panel = {};
+function profileBusy() {
+  return !!(
+    state.pending.length ||
+    state.backgroundTurn ||
+    state.question ||
+    panel.routineApproval ||
+    controllers.size ||
+    state.tasks.some((t) => live(t) || t.continuing || t.returning)
+  );
+}
 function save(extra = {}) {
   for (const t of state.tasks) {
     if (
@@ -98,15 +154,22 @@ function save(extra = {}) {
     });
     t.activity = t.activity.slice(-80);
   }
+  const archived = reconcileArchives(state);
   persist.run(JSON.stringify(state));
-  const { messages, spaces, tasks, settings } = state;
+  const { messages, spaces, tasks } = state;
   const conversation = state.conversation || "main";
   const history = new Map();
   const visible = [];
   for (const m of messages) {
     const id = m.conversation || "main";
     if (!history.has(id))
-      history.set(id, { id, title: m.text.slice(0, 45), time: m.time });
+      history.set(id, {
+        id,
+        title: m.text.slice(0, 45),
+        time: m.time,
+        archived: archived.has(id),
+      });
+    else history.get(id).time = m.time;
     if (id === conversation) visible.push(m);
   }
   const current = state.pending.find((q) => !q.cancelled);
@@ -117,68 +180,93 @@ function save(extra = {}) {
       phase: current.phase || "正在安排任务",
       count: state.pending.filter((q) => !q.cancelled).length,
     },
-    settings,
+    settings: settingsFor(conversation),
     conversation,
-    history: [...history.values()].reverse(),
+    history: [...history.values()].sort((a, b) => b.time - a.time),
     focusMessage,
+    unread: visible
+      .filter((m) => m.unread)
+      .map((m) => ({ id: m.id, space: m.space })),
     messages: focusMessage ? visible : visible.slice(-500),
     spaces: [...spaces].sort((a, b) => b.time - a.time),
     tasks: tasks.map(
       ({
-        id,
-        space,
-        title,
-        state,
-        progress,
-        result,
-        time,
-        agent,
-        files,
-        startedAt,
-        finishedAt,
-        activity,
-        prompt,
+        config,
+        dispatchSettings,
+        expected,
+        review,
+        correction,
+        report,
+        thread,
+        ...task
       }) => ({
-        id,
-        space,
-        title,
-        state,
-        progress,
-        result: result.slice(0, 64000),
-        time,
-        agent,
-        files,
-        startedAt,
-        finishedAt,
-        activity,
-        prompt,
+        ...task,
+        result: task.result.slice(0, 64000),
+        instruction: state.sessions[task.id]?.instruction,
       }),
     ),
+    ...panel,
+    engineRoot: state.engineRoot,
+    backgroundTurn: state.backgroundTurn,
+    profileBusy: profileBusy(),
+    questionConversation: state.question?.conversation,
+    question:
+      state.question?.conversation === conversation
+        ? state.question
+        : undefined,
+    routineApproval:
+      panel.routineApproval?.conversation === conversation
+        ? panel.routineApproval
+        : undefined,
+    routineConversation: panel.routineApproval?.conversation,
+    coordinatorError: state.coordinatorError,
     thinking: state.pending.some((q) => !q.cancelled),
   };
   process.stdout.write(JSON.stringify({ snapshot, ...extra }) + "\n");
 }
-function status(ref) {
-  const list = state.tasks.filter((t) => !ref || t.space === ref);
-  let rows = list.filter(live);
-  if (!rows.length) rows = list.slice(-3);
-  return (
-    rows
-      .map(
-        (j) => "「" + j.title + "」" + statusText[j.state] + " · " + j.progress,
-      )
-      .join("\n") ||
-    (state.pending.length
-      ? "正在梳理你的要求，还没有派出任务。"
-      : "目前没有在执行的任务。")
-  );
-}
-const isStatus = (text) =>
-  /^(?:那|你|你那|现在|目前|这边|那个|任务|工作|事情|做得|弄得|搞得|所有任务|各个任务|整体|查一下|看一下|帮我看看|现在的|的|有啥|有没有|有|什么|啥|最新|咋|怎么样|如何|进展|进度|状态|到哪|到哪一步|好了|完成了|做完了|了|吗|呢|吧|呀|啊|[?？。！!\s]){1,16}$/.test(
-    text,
-  ) && /如何|怎么样|进度|进展|状态|咋|到哪|好了|做完了|完成了/.test(text);
-function receive(input) {
+async function receive(input) {
   const { kind, key, id, value } = input;
+  if (kind === "checkModel") {
+    const name = typeof value === "string" ? value.trim() : "";
+    void checkModel(state.settings, safeDir, name).then((modelCheck) => {
+      if (!closing)
+        process.stdout.write(JSON.stringify({ ack: key, modelCheck }) + "\n");
+    });
+    return;
+  }
+  if (kind === "backups") {
+    panel.backups = backups(home);
+    return save({ ack: key });
+  }
+  if (kind === "profileAction") {
+    if (profileBusy()) throw Error("请等任务和审批结束后再操作资料。");
+    if (value.action !== "create") checkProjects(home, state);
+    const from = validateAction(home, value);
+    save();
+    closing = true;
+    let error;
+    try {
+      terminateAll();
+      await desk.close(true);
+      if (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get().busy)
+        throw Error("资料库正在使用，请稍后重试。");
+      db.close();
+      exchangeProfile(home, value.action, from);
+    } catch (e) {
+      error = e.message;
+    }
+    return new Promise(() => {
+      process.stdout.write(
+        JSON.stringify({
+          ack: key,
+          restart: true,
+          error,
+          changed: !error && value.action !== "create",
+        }) + "\n",
+        () => process.exit(0),
+      );
+    });
+  }
   if (kind === "search") {
     const query = input.text.trim().toLowerCase();
     const matches = [];
@@ -202,7 +290,9 @@ function receive(input) {
     );
   }
   if (state.seen.includes(key)) return save({ ack: key });
-  if (kind === "locate") {
+  if (kind === "latest") {
+    focusMessage = undefined;
+  } else if (kind === "locate") {
     const target = state.messages.find((m) => m.id === id);
     if (!target) throw Error("该消息不存在。");
     const targetChat = target.conversation || "main";
@@ -233,60 +323,37 @@ function receive(input) {
     if (!text || text.length > 100000) throw Error("消息为空或过长。");
     if (input.space && !space(input.space)) throw Error("请重新选择事项。");
     const files = (input.files || []).map((p) => realpathSync(p));
-    message(text, null, "user", key, input.space);
-    if (files.length) state.messages.at(-1).files = files;
-    if (
-      !files.length &&
-      /^(?:你好[呀啊吗]?|您好|嗨|哈[啰喽]|hi|hello|在吗|在不在)[~～！!。？?\s]*$/i.test(
-        text,
-      )
-    )
-      message("我在，今天想做点什么？", null, "assistant", uuid(), input.space);
-    else if (
-      !files.length &&
-      (isStatus(text) ||
-        /^(?:你|Bunny)?(?:现在|目前|这会儿)?正?在(?:做什么|干嘛|干什么|忙什么)(?:呀|呢|啊)?[？?!！。\s]*$/i.test(
-          text,
-        ))
-    )
-      message(status(input.space), null, "assistant", uuid(), input.space);
-    else if (
-      /^(?:全部|所有)?(?:停止|取消|停下|停掉|别做了|暂停)(?:所有|全部|当前|这个)?(?:任务|工作)?[。！!]*$/.test(
-        text,
-      )
-    ) {
-      const active = state.tasks.filter(
-        (t) => live(t) && (!input.space || t.space === input.space),
+    const quote =
+      input.replyTo &&
+      state.messages.find(
+        (m) =>
+          m.id === input.replyTo &&
+          (m.conversation || "main") === (state.conversation || "main"),
       );
-      const queue = state.pending.filter(
-        (q) => !q.cancelled && (!input.space || q.space === input.space),
-      );
-      if (active.length + queue.length > 1 && !/全部|所有/.test(text))
-        message("有多项工作正在处理。可在右侧选择任务，或说“全部停止”。");
-      else {
-        for (const q of queue) {
-          q.cancelled = true;
-          if (q === state.pending[0]) planning?.abort();
-        }
-        for (const task of active) stop(task);
-        if (queue.length) message("已取消尚未派出的工作。");
-        if (!queue.length && !active.length) message("目前没有在执行的任务。");
-      }
-    } else
-      state.pending.push({
-        text,
-        key,
-        space: input.space,
-        conversation: state.conversation || "main",
-        files,
-        time: now(),
-      });
+    if (input.space && quote?.space && quote.space !== input.space)
+      throw Error("引用来自其他事项，请取消引用或切换事项。");
+    const entry = message(text, null, "user", key, input.space);
+    entry.deliveryState = "pending";
+    if (quote) entry.replyTo = quote.id;
+    if (files.length) entry.files = files;
+    state.pending.push({
+      text,
+      key,
+      quoteId: quote?.id,
+      settings: settingsFor(state.conversation),
+      space: input.space,
+      conversation: state.conversation || "main",
+      files,
+      time: now(),
+    });
   } else if (kind === "cancelPlan") {
     const item = state.pending.find((q) => q.key === id && !q.cancelled);
     if (item) {
       item.cancelled = true;
+      const sent = state.messages.find((m) => m.id === item.key);
+      if (sent) sent.deliveryState = "cancelled";
       if (item === state.pending[0]) planning?.abort();
-      message("已停止安排这条消息。", null, "assistant", uuid(), item.space);
+      message("已停止安排这条消息。", null, "system", uuid(), item.space);
     }
   } else if (kind === "pin" || kind === "spaceStatus") {
     const item = space(id);
@@ -294,14 +361,152 @@ function receive(input) {
     if (kind === "pin") item.pinned = !!value;
     else if (["待办", "进行中", "已完成", ""].includes(value))
       item.status = value;
+  } else if (kind === "reaction") {
+    const entry = state.messages.find(
+      (m) =>
+        m.id === id &&
+        (m.conversation || "main") === (state.conversation || "main"),
+    );
+    if (!entry || entry.source?.kind !== "model" || typeof value !== "string")
+      throw Error("只能回应当前对话里的 Bunny 回复。");
+    entry.reaction = await desk.request("reaction", { id, value });
+  } else if (kind === "markRead") {
+    const ids = new Set(value.ids || []);
+    const found = state.messages.filter(
+      (m) =>
+        m.unread &&
+        (m.conversation || "main") === (state.conversation || "main") &&
+        (value.all ||
+          ids.has(m.id) ||
+          (value.space && value.space === m.space)),
+    );
+    if (found.length) {
+      const marked = found
+        .filter((m) => m.source?.kind === "model")
+        .map((m) => m.id);
+      if (marked.length) await desk.request("read", { ids: marked });
+      for (const m of found) delete m.unread;
+    }
+  } else if (kind === "history") {
+    await historyAction(state, value);
+  } else if (kind === "tools") {
+    panel.tools = toolInventory({ codex });
+  } else if (kind === "library") {
+    changeFiles(home, space(id), state.tasks, value.action, value.paths);
+  } else if (kind === "memory") {
+    if (id && !space(id)) throw Error("找不到该事项。");
+    panel.memory = await readMemory(safeDir, id, value, key, desk);
+    panel.memoryScope = id || "";
+  } else if (kind === "answer") {
+    if (state.question?.id !== id) throw Error("这条问题已处理。");
+    if (state.question.conversation !== (state.conversation || "main"))
+      throw Error("请回到原对话回答。");
+    await desk.request("answer", { ...value, id });
+  } else if (kind === "schedule") {
+    await routines.manage(value);
+  } else if (kind === "routineReply") {
+    routines.decide(id, value);
+  } else if (kind === "closeTask") {
+    const t = job(id);
+    if (
+      !t?.native ||
+      t.nativeTurn !== input.ticket ||
+      t.continuing ||
+      t.completion ||
+      t.successor ||
+      !["completed", "cancelled"].includes(value) ||
+      (value === "completed" && live(t))
+    )
+      throw Error("当前任务状态已变化，请重新查看。");
+    const summary = value === "completed" ? "由你标记完成" : "由你取消任务";
+    const closure = await desk.request("complete", {
+      id,
+      by: "user",
+      state: value,
+      summary,
+    });
+    if (closure?.state !== value) throw Error("任务尚未关闭。");
+    if (value === "cancelled" && live(t)) stop(t);
+    t.completion = value;
+    t.state = value === "completed" ? "closed" : "cancelled";
+    t.progress = summary;
+    t.finishedAt ??= now();
+    delete t.returning;
+    delete t.approvalTicket;
+    message(
+      "「" +
+        t.title +
+        "」" +
+        (value === "completed" ? "已由你标记完成。" : "已取消。"),
+      t,
+    );
+  } else if (kind === "ignoreTask") {
+    const t = job(id);
+    if (t) t.ignored = !!value;
+  } else if (kind === "retry" && job(id)) {
+    const t = job(id);
+    if (
+      t.continuing ||
+      t.successor ||
+      !["stopped", "failed", "interrupted"].includes(t.state)
+    )
+      throw Error("任务状态已更改。");
+    const files = state.messages.find((m) => m.id === t.requestId)?.files ?? [];
+    t.continuing = key;
+    try {
+      await resumeTask(t, t.prompt, files, key, true);
+    } finally {
+      delete t.continuing;
+    }
+  } else if (kind === "follow") {
+    const t = job(id);
+    if (
+      !t ||
+      live(t) ||
+      t.continuing ||
+      t.successor ||
+      ["cancelled", "taken_over"].includes(t.completion)
+    )
+      throw Error("当前任务暂时无法继续。");
+    const text = input.text?.trim();
+    if (!text) throw Error("请填写补充要求。");
+    const files = (input.files ?? []).map((f) => realpathSync(f));
+    const m = message(text, t, "user", key);
+    m.files = files;
+    t.continuing = key;
+    try {
+      await resumeTask(t, text, files, key);
+    } catch (e) {
+      if (t.continuing === key)
+        state.messages = state.messages.filter((m) => m.id !== key);
+      throw e;
+    } finally {
+      delete t.continuing;
+    }
   } else if (kind === "settings") {
+    const chat = state.conversation || "main";
+    if (input.conversation && input.conversation !== chat)
+      throw Error("对话已切换，请重新打开设置。");
     validCommand(value);
+    if (
+      value.permission &&
+      !["follow", "default", "auto", "bypassPermissions"].includes(
+        value.permission,
+      )
+    )
+      throw Error("请选择有效的权限模式。");
     if (value.directory && !statSync(value.directory).isDirectory())
       throw Error("请选择项目目录。");
+    if (value.directory) value.directory = checkProject(home, value.directory);
+    const { permission, ...global } = value;
     state.settings = {
-      ...value,
+      ...global,
+      enabledTools: enabledToolNames(value.enabledTools),
       parallel: Math.min(8, Math.max(1, value.parallel)),
     };
+    if (permission && permission !== "follow")
+      state.chatPermissions[chat] = permission;
+    else delete state.chatPermissions[chat];
     preparePlanner(state.settings, safeDir);
   } else if (kind === "space") {
     if (!value.name.trim() || !/^[-\w]+$/.test(value.id))
@@ -316,23 +521,13 @@ function receive(input) {
       ...new Set(
         [value.project, ...(value.projects || [])].filter(Boolean).map((p) => {
           if (!statSync(p).isDirectory()) throw Error("项目目录不可用。");
-          return realpathSync(p);
+          return checkProject(home, p);
         }),
       ),
     ];
     const files = [...new Set(value.files || [])].map((f) => {
       if (old?.files.includes(f)) return f;
-      const source = realpathSync(f);
-      if (!statSync(source).isFile()) throw Error("请添加文件。");
-      const dest = join(home, "spaces", value.id, "references", uuid());
-      mkdirSync(dest, { recursive: true });
-      const path = join(dest, basename(source));
-      copyFileSync(
-        source,
-        path,
-        constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
-      );
-      return path;
+      return importFile(home, value.id, f);
     });
     if (old)
       Object.assign(old, {
@@ -351,23 +546,45 @@ function receive(input) {
         files,
         time: now(),
       });
-  } else act(kind, job(id));
-  state.seen.push(key);
+    const updated = space(value.id);
+    updated.changed = true;
+    updated.fileTimes = Object.fromEntries(
+      files.map((f) => [f, old?.fileTimes?.[f] || now()]),
+    );
+  } else {
+    const t = job(id);
+    if (
+      (kind === "approve" || kind === "reject") &&
+      (!t?.approvalTicket ||
+        t.state !== "approval" ||
+        t.approvalTicket !== input.ticket)
+    )
+      throw Error("这次审批已经失效，请查看当前请求。");
+    act(kind, t);
+  }
+  if (
+    !["tools", "markRead"].includes(kind) &&
+    (!["memory", "schedule"].includes(kind) || value?.action !== "list")
+  )
+    state.seen.push(key);
   save({ ack: key });
   setImmediate(pump);
 }
 function init() {
   const lines = createInterface({ input: process.stdin });
+  let serial = Promise.resolve();
   lines.on("line", (line) => {
-    let input;
-    try {
-      input = JSON.parse(line);
-      receive(input);
-    } catch (e) {
-      save({ ack: input?.key, error: e.message });
-    }
+    serial = serial.then(async () => {
+      let input;
+      try {
+        input = JSON.parse(line);
+        await receive(input);
+      } catch (e) {
+        save({ ack: input?.key, error: e.message });
+      }
+    });
   });
-  lines.on("close", shutdown);
+  lines.on("close", () => void serial.finally(shutdown));
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
   process.stdout.on("error", shutdown);
@@ -377,122 +594,257 @@ let closing = false;
 function shutdown() {
   if (closing) return;
   closing = true;
+  planning?.abort();
   terminateAll();
-  void assignments.close();
+  void desk.close();
   setTimeout(() => process.exit(0), 1800).unref();
 }
 const controllers = new Map();
 let routing = false,
   planning;
-const assignment = (id) => state.assignments[id];
-const bus = sessionEvents();
-const ports = {
-  sessions: {
-    get: (id) => state.sessions[id],
-    update: (id, changes) => Object.assign(state.sessions[id], changes),
-  },
-  coordinators: {
-    coordinationOf: (name) =>
-      name === "bunny" ? { role: "coordinator" } : undefined,
-  },
-  messages: {
-    listRecent: async (id) => [{ msg_content: job(id)?.progress || "" }],
-  },
-  stream: bus.stream,
-  events: bus.events,
-  tasks: taskRepository(state, () => persist.run(JSON.stringify(state))),
-  worklines: {
-    list: async () => state.spaces.map(({ id, name }) => ({ id, name })),
-    directory: (id) => join(home, "spaces", id),
-    sessionSpace: (id) => state.sessions[id]?.ref,
-  },
-  agents: {
-    taskAgent: async (name) => name || "codex",
-    displayName: async () => "Bunny",
-    currentRoot: async () => "root",
-  },
-  records: {
-    createSession(s) {
-      state.sessions[s.sessionId] = s;
-      return s;
-    },
-  },
-  nowMs: now,
-  logger: console,
-  assets: async (id) => (job(id)?.files || []).map((path) => ({ path })),
-  reviewChecks: () => true,
-  facts: {
-    status: async (s) => ({
-      state: engineStatus(job(s.sessionId)),
-      pendingQuestionCount: 0,
-    }),
-    lastTurn: async (id) =>
-      job(id)?.turn && !["approval", "queued"].includes(job(id).state)
-        ? { turnId: job(id).turn, state: engineStatus(job(id)) }
-        : undefined,
-    messages: async (id) => [
-      { role: "assistant", content: job(id)?.result || "" },
-    ],
-  },
-  conversation: {
-    lifecycle: {
-      deleteSession(id) {
-        delete state.sessions[id];
-        delete state.assignments[id];
-      },
-    },
-    ingress: {
-      submit: async ({ sessionId, message: body }) => {
-        if (sessionId === "root") {
-          for (const entry of body.origin.assignmentReport.items) {
-            const t = job(entry.sessionId);
-            if (t && entry.reportKey === t.id + ":" + t.turn + ":completed")
-              t.report = body.content;
-          }
-          return { turnId: uuid() };
-        }
-        const session = state.sessions[sessionId];
-        session.instruction = body.content;
-        setImmediate(pump);
-        return { turnId: uuid() };
-      },
-    },
-  },
-};
-const engineStatus = (t) =>
-  ({
-    review: "completed",
-    done: "completed",
-    stopped: "stopped",
-    interrupted: "failed",
-    approval: "waiting_approval",
-  })[t?.state] ||
-  t?.state ||
-  "completed";
-const assignments = initializeAssignments(ports, (status) => {
-  const t = job(status.session.sessionId);
-  if (
-    t?.state === "running" &&
-    status.stalled &&
-    status.stallReason &&
-    t.progress !== status.stallReason
-  ) {
-    t.progress = status.stallReason;
-    save();
-  }
-});
-const service = assignments.service;
-const reports = { settled: (id) => service.turnSettled(id) };
 const safeDir = join(home, "coordinator");
 mkdirSync(safeDir, { recursive: true });
+const routines = calendar({
+  state,
+  panel,
+  save,
+  request: (type, value) => desk.request(type, value),
+});
+const desk = connectDesk({
+  home,
+  state,
+  save,
+  routines,
+  findTask: job,
+  closing: () => closing,
+  sendPreview(id, text) {
+    if (!closing)
+      process.stdout.write(JSON.stringify({ preview: { id, text } }) + "\n");
+  },
+  accept: acceptTask,
+  onAbort(id) {
+    const t = job(id);
+    if (!closing && t && live(t)) {
+      stop(t);
+      save();
+    }
+  },
+});
+function archiveTask(t) {
+  if (
+    t.turn &&
+    (t.result || t.files.length || t.activity?.length || t.execution)
+  ) {
+    (t.versions ??= []).push({
+      id: t.turn,
+      agent: t.agent,
+      state: t.state,
+      execution: t.execution,
+      cwd: t.cwd,
+      events: t.events,
+      activity: t.activity,
+      startedAt: t.startedAt,
+      time: t.finishedAt || t.time,
+      prompt: t.prompt,
+      result: t.result,
+      files: t.files,
+      outputPaths: t.outputPaths,
+      receipt: t.receipt,
+      messageId: t.messageId,
+      evidence: t.evidence,
+    });
+  }
+  for (const name of [
+    "turn",
+    "activity",
+    "events",
+    "execution",
+    "finishedAt",
+    "startedAt",
+    "correction",
+    "review",
+    "receipt",
+    "evidence",
+    "messageId",
+    "nativeState",
+    "completion",
+    "stalled",
+    "verifiedTurn",
+    "returning",
+    "ignored",
+  ])
+    delete t[name];
+  t.result = "";
+  t.files = [];
+  delete t.outputPaths;
+}
+async function resumeTask(t, text, files, key, retry = false) {
+  if (t.native) {
+    if (retry) delete t.thread;
+    return desk.follow(t, text, files, key, retry);
+  }
+  if (!space(t.space)) throw Error("原任务的事项不可用。");
+  // A v0.2 record has no upstream session. Create one once, preserving its
+  // original receipt and the relation in both directions.
+  const input = {
+    key,
+    predecessor: t.id,
+    conversation: t.conversation || "main",
+    space: t.space,
+    files,
+    time: now(),
+    retry,
+  };
+  await desk.direct(input, text, AbortSignal.timeout(30000));
+}
+function acceptTask(info, s, ref) {
+  const id = info.sessionId,
+    config = structuredClone(ref.settings ?? settingsFor(ref.conversation)),
+    a = info.assignment;
+  if (
+    ref.routine ||
+    (ref.background &&
+      JSON.stringify(config) !== JSON.stringify(settingsFor(ref.conversation)))
+  )
+    config.permission = "default";
+  const registered = new Set(
+    [s.project, ...(s.projects || []), config.directory].filter(Boolean),
+  );
+  const base = registered.has(info.workspace)
+    ? info.workspace
+    : s.project || config.directory || info.workspace;
+  const cwd = realpathSync(base);
+  if (!statSync(cwd).isDirectory()) throw Error("项目文件夹不可用。");
+  const old = job(id);
+  if (old && (live(old) || old.nativeTurn === info.turnId))
+    throw Error("此任务已提交，不重复运行。");
+  const task = old || { id, space: s.id, conversation: ref.conversation };
+  const prior = ref.predecessor && job(ref.predecessor);
+  if (ref.predecessor && (!prior || prior.space !== s.id || prior.successor))
+    throw Error("旧任务已转入新的执行会话。");
+  const predecessor = state.tasks.find((t) => t.successor === id);
+  if (predecessor) task.predecessor = predecessor.id;
+  const previous = task.result || prior?.result;
+  if (old) {
+    if (
+      old.cwd !== cwd ||
+      old.config.agent !== config.agent ||
+      old.config.model !== config.model ||
+      old.config.writable !== config.writable
+    )
+      delete task.thread;
+    archiveTask(task);
+  }
+  const prompt = old ? info.task : a.userWords || a.goal || info.task;
+  const expected = expectedFiles({ goal: old ? prompt : a.goal || info.task });
+  delete task.continuing;
+  const selectedFiles =
+    info.files?.map((f) => f.local?.filePath).filter(Boolean) ?? [];
+  const files = [
+    ...new Set([
+      ...(ref.files || []),
+      ...selectedFiles,
+      ...visibleReferences(s),
+    ]),
+  ];
+  s.time = now();
+  const workspaceDir = join(home, "spaces", s.id, "tasks", id);
+  mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+  state.sessions[id] = {
+    sessionId: id,
+    workspaceDir,
+    status: "queued",
+    instruction: [
+      info.task,
+      files.length ? "相关资料路径：\n" + files.join("\n") : "",
+      previous ? "上一次回复（背景）：\n" + previous.slice(0, 4500) : "",
+      "只执行这一项工作。禁止另派 Agent、付款、对外发布或发送消息。需要生成文件时实际核对内容。",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  };
+  Object.assign(task, {
+    native: true,
+    dispatchSettings: structuredClone(config),
+    reportBack: a.reportBack !== false,
+    nativeTurn: info.turnId,
+    manualContinuation: !!info.direct,
+    requestId: ref.key,
+    title: info.title || "任务",
+    time: now(),
+    config,
+    cwd,
+    prompt,
+    result: "",
+    files: [],
+    expected,
+    agent: config.agent === "custom" ? basename(config.command) : "Codex",
+    checks: [...(old ? [] : a.doneWhen || []), ...criteriaFor(expected)],
+  });
+  if (prior) {
+    task.predecessor = prior.id;
+    prior.successor = task.id;
+    delete prior.continuing;
+    if (ref.retry) task.requestId = prior.requestId;
+    else {
+      const linked = state.messages.find((m) => m.id === ref.key);
+      if (linked) linked.task = id;
+    }
+  }
+  if (!old) state.tasks.push(task);
+  arm(task);
+  if (task.reportBack === false && !old)
+    message(
+      task.state === "approval"
+        ? "请确认「" + task.title + "」的执行权限。"
+        : "已派给 " + task.agent + " 处理。",
+      task,
+    );
+  save();
+  setImmediate(pump);
+}
 function needsConfirm(config) {
-  return config.agent === "custom" || config.writable;
+  return (
+    config.agent === "custom" ||
+    config.writable ||
+    !!config.enabledTools?.length ||
+    config.permission === "default"
+  );
+}
+// Receipts identify familiar CLI options, never positional arguments or values.
+const publicOptions = new Set([
+  "--sandbox",
+  "--print",
+  "--model",
+  "--output-format",
+  "--permission-mode",
+  "--allowedTools",
+  "--disallowedTools",
+  "--dangerously-skip-permissions",
+  "--yes",
+  "--yolo",
+  "--no-sandbox",
+  "-p",
+  "-m",
+]);
+function visibleOptions(args = []) {
+  const names = new Set();
+  for (const arg of args) {
+    if (arg === "--") break;
+    const name = arg.split("=", 1)[0];
+    if (publicOptions.has(name)) names.add(name);
+  }
+  return [...names];
 }
 function arm(t) {
   const custom = t.config.agent === "custom";
+  if (t.config.permission === "auto" || t.config.permission === "default")
+    t.config.writable = false;
+  if (t.config.permission === "bypassPermissions" && !custom)
+    t.config.writable = true;
   if (!t.expected) {
     t.expected = expectedFiles({ goal: t.prompt });
-    assignment(t.id).doneWhen = criteriaFor(t.expected);
+    t.checks ??= criteriaFor(t.expected);
   }
   // config is a task-local copy. An explicit output needs a write grant for
   // this assignment only. A retry takes a fresh copy and requests approval.
@@ -501,7 +853,32 @@ function arm(t) {
     !t.config.writable &&
     (t.expected.names.length > 0 || t.expected.formats.length > 0);
   if (once) t.config.writable = true;
-  t.state = needsConfirm(t.config) ? "approval" : "queued";
+  const trusted =
+    !custom &&
+    t.config.permission === "bypassPermissions" &&
+    !t.config.enabledTools?.length;
+  t.state = needsConfirm(t.config) && !trusted ? "approval" : "queued";
+  t.execution = {
+    custom,
+    permission: t.config.permission || "follow",
+    defaultWritable: !!(t.dispatchSettings ?? t.config).writable,
+    ...(custom
+      ? {
+          command: t.config.command,
+          argumentCount: t.config.arguments?.length ?? 0,
+          optionNames: visibleOptions(t.config.arguments),
+          promptArgument: !!t.config.arguments?.some((v) =>
+            v.includes("{prompt}"),
+          ),
+        }
+      : {}),
+    requestedModel: custom ? undefined : t.config.model || undefined,
+    writable: custom ? undefined : !!t.config.writable,
+    tools: custom ? [] : (t.config.enabledTools ?? []),
+    approvalRequired: t.state === "approval",
+  };
+  if (t.state === "approval") t.approvalTicket = uuid();
+  else delete t.approvalTicket;
   t.progress =
     t.state === "queued"
       ? "等待执行"
@@ -509,179 +886,55 @@ function arm(t) {
           ? "外部程序使用自身权限 · " + t.config.command
           : once
             ? "仅本次允许 Codex 在工作目录内写入"
-            : "允许 Codex 在工作目录内写入") +
+            : t.config.writable
+              ? "允许 Codex 在工作目录内写入"
+              : "允许 Codex 在工作目录内只读执行") +
         "\n" +
         t.cwd +
+        (!custom && t.config.enabledTools?.length
+          ? "\n授权工具 · " + t.config.enabledTools.join("、")
+          : "") +
         "\n" +
         t.prompt.slice(0, 600);
-}
-async function assign(input, desc, index) {
-  const name = (desc.space || desc.title).trim().slice(0, 60);
-  let s = space(input.space) || state.spaces.find((x) => x.name === name);
-  if (!s) {
-    s = {
-      id: uuid(),
-      name,
-      goal: desc.goal,
-      project: state.settings.directory,
-      time: now(),
-      files: [],
-    };
-    state.spaces.push(s);
-  }
-  s.files = [...new Set([...s.files, ...input.files])];
-  s.time = now();
-  const config = structuredClone(state.settings);
-  const title = desc.title.slice(0, 80);
-  const agent = config.agent === "custom" ? basename(config.command) : "Codex";
-  const expected = expectedFiles(desc);
-  const criteria = [desc.criteria, ...criteriaFor(expected)].filter(Boolean);
-  const previous = state.tasks.findLast(
-    (t) => t.space === s.id && t.state === "done",
-  );
-  const content = [
-    desc.goal,
-    s.goal && s.goal !== desc.goal ? "事项目标：" + s.goal : "",
-    s.projects?.length > 1
-      ? "其他参考项目（只读）：\n" + s.projects.slice(1).join("\n")
-      : "",
-    s.files.length ? "相关资料路径：\n" + s.files.join("\n") : "",
-    previous
-      ? "上一轮内容（仅作背景）：\n" + previous.result.slice(0, 3000)
-      : "",
-    ...criteriaFor(expected).map((line) => line.split("⟦")[0]),
-    "只负责此项，不另派 Agent。要求交付文件时，在当前项目中实际生成并核对，回复中列出路径。工作台另存回复文本。不要执行付款、对外发布或发送消息。",
-  ]
-    .filter(Boolean)
-    .join("\n");
-  if (s.project || config.directory)
-    realpathSync(s.project || config.directory);
-  const accepted = await service.createFromTool({
-    callerSessionId: "root",
-    requestId: input.key + "-" + index,
-    space: s.id,
-    agent: config.agent,
-    title,
-    content,
-    userWords: input.text,
-    doneWhen: criteria,
-  });
-  const id = accepted.sessionId;
-  if (job(id)) return job(id);
-  const session = state.sessions[id];
-  const cwd = realpathSync(
-    s.project || config.directory || session.workspaceDir,
-  );
-  const t = {
-    id,
-    space: s.id,
-    title,
-    agent,
-    conversation: input.conversation || "main",
-    prompt: input.text,
-    expected,
-    result: "",
-    time: now(),
-    files: [],
-    config,
-    cwd,
-  };
-  arm(t);
-  state.tasks.push(t);
-  return t;
 }
 async function route() {
   if (routing || !state.pending.length || closing) return;
   routing = true;
-  root.status = "started";
   const input = state.pending[0];
+  const sent = state.messages.find((m) => m.id === input.key);
   planning = new AbortController();
   try {
     if (input.cancelled) return;
     const direct = input.text.match(/^\/run\s+([\s\S]+)/);
-    // Unambiguous single-file reads can go straight to the configured worker.
-    const readOnly =
-      /^(?:请)?(?:帮我)?(?:实际)?读取(?:当前项目下的|当前目录下的)?\s*[`“"]?[\w.\-\u4e00-\u9fff/]+\.[a-z0-9]{1,8}[`”"]?(?:[，,]只(?:回复|返回|输出)[^，,。！？?]{1,26})?(?:[，,]禁止修改文件)?[。！!]?$/i.test(
-        input.text,
-      );
-    const brief =
-      direct?.[1]?.trim() ||
-      (readOnly && input.files.length === 0 ? input.text : "");
-    const result = brief
-      ? {
-          jobs: [
-            {
-              title: brief.slice(0, 27),
-              space: brief.slice(0, 18),
-              goal: brief,
-              criteria: "按原要求完成",
-            },
-          ],
-        }
-      : await plan(
-          state,
-          input,
-          safeDir,
-          planning.signal,
-          (phase) => {
-            if (!closing && !input.cancelled && input.phase !== phase) {
-              input.phase = phase;
-              save();
-            }
-          },
-          (text) => {
-            if (!input.cancelled && !closing)
-              process.stdout.write(
-                JSON.stringify({ preview: { id: input.key, text } }) + "\n",
-              );
-          },
-        );
-    if (closing || input.cancelled) return;
-    const jobs = [];
-    for (const [i, desc] of result.jobs.entries()) {
-      if (input.cancelled) break;
-      const assigned = await assign(input, desc, i);
-      if (input.cancelled) {
-        stop(assigned);
-        return;
+    const brief = direct?.[1]?.trim();
+    if (!brief) {
+      await desk.send(input, planning.signal);
+      return;
+    }
+    await desk.direct(input, brief, planning.signal);
+  } catch (e) {
+    if (!closing && !input.cancelled) {
+      if (sent) {
+        sent.deliveryState = sent.taskIds?.length ? "partial" : "failed";
+        sent.deliveryError = e.message;
+        if (e.code === "CODEX_DISCONNECTED") sent.connectionFailed = true;
       }
-      jobs.push(assigned);
-    }
-    const original = state.messages.find((m) => m.id === input.key);
-    if (original && jobs.length) {
-      original.relatedSpaces = [...new Set(jobs.map((t) => t.space))];
-      original.space ||= jobs[0].space;
-    }
-    const waiting = jobs.filter((t) => t.state === "approval");
-    if (waiting.length)
-      message(
-        "已准备好「" +
-          waiting.map((t) => t.title).join("」、「") +
-          "」，请在工作台确认执行权限。",
-        waiting[0],
-      );
-    else if (result.reply || jobs.length)
-      message(
-        result.reply || "已派给 " + jobs[0].agent + " 处理。",
-        jobs[0],
-        "assistant",
+      const issue = message(
+        "本次请求没有完成。" + e.message,
+        null,
+        "system",
         uuid(),
         input.space,
       );
-    else message("请再说一下你希望我完成什么。");
-    if (result.memoryReply) state.messages.at(-1).memoryReply = true;
-    if (jobs.length > 1)
-      state.messages.at(-1).relatedSpaces = original?.relatedSpaces;
-  } catch (e) {
-    if (!closing && !input.cancelled)
-      message("未能派单。" + e.message, null, "assistant", uuid(), input.space);
+      if (sent?.connectionFailed) issue.connectionIssueFor = sent.id;
+    }
   } finally {
     if (!closing) {
+      if (sent?.deliveryState === "pending")
+        sent.deliveryState = input.cancelled ? "cancelled" : "handled";
       state.pending.shift();
       planning = null;
-      root.status = "finished";
       routing = false;
-      reports.settled("root");
       save();
       setImmediate(pump);
     }
@@ -694,7 +947,7 @@ function pump() {
     if (controllers.size >= state.settings.parallel) break;
     if (
       t.state !== "queued" ||
-      !state.sessions[t.id].instruction ||
+      !state.sessions[t.id]?.instruction ||
       controllers.has(t.id)
     )
       continue;
@@ -720,24 +973,26 @@ function publishDelivery(t) {
     t.files.length > 1
       ? "已交付 · " + (t.files.length - 1) + " 份文件"
       : "已交付";
-  message(
+  const delivery = message(
     t.result.length > 4500
       ? t.result.slice(0, 4400) + "\n\n完整结果见右侧事项资料。"
       : t.result,
     t,
+    "delivery",
   );
+  delivery.source = {
+    kind: "worker",
+    model: t.execution?.reportedModel || t.agent,
+    turn: t.turn,
+    totalMs: t.startedAt ? now() - t.startedAt : undefined,
+  };
+  delivery.files = [...t.files];
+  delivery.unread = true;
+  t.messageId = delivery.id;
 }
 
 async function requestRework(t, control) {
-  const handoff = await service.prepareSend({
-    callerSessionId: "root",
-    sessionId: t.id,
-    reason: "rework",
-  });
-  if (control.signal.aborted || closing) {
-    await handoff.rollback();
-    return;
-  }
+  if (control.signal.aborted || closing) return;
   t.correction =
     "返工依据：" +
     t.review.issues +
@@ -773,27 +1028,9 @@ async function run(t) {
   t.progress = "正在启动 " + t.agent;
   session.status = "started";
   session.updatedAtMs = t.startedAt;
-  bus.emit("session.start", t);
   save();
   try {
     if (!statSync(t.cwd).isDirectory()) throw Error("工作目录不可用。");
-    const prev = state.tasks.findLast(
-      (j) =>
-        j.space === t.space &&
-        j.id !== t.id &&
-        j.state === "done" &&
-        (j.cwd === t.cwd ||
-          (!t.config.directory &&
-            !space(t.space)?.project &&
-            !t.config.writable)) &&
-        j.thread &&
-        j.config.writable === t.config.writable &&
-        !j.followed,
-    );
-    if (prev && !t.thread && t.config.agent === "codex") {
-      prev.followed = true;
-      t.thread = prev.thread;
-    }
     const watcher = needsConfirm(t.config)
       ? await watchDeliveries(t.cwd, t.expected)
       : null;
@@ -805,6 +1042,29 @@ async function run(t) {
       cwd: t.cwd,
       prompt: [session.instruction, t.correction].filter(Boolean).join("\n"),
       signal: control.signal,
+      onEvent: (event) => {
+        if (control.signal.aborted || t.state !== "running") return;
+        const events = (t.events ??= []);
+        const id = t.turn + ":" + event.id;
+        const prior = events.find((x) => x.id === id);
+        const record = prior ?? { id, turn: t.turn, time: now() };
+        Object.assign(record, {
+          kind: event.kind,
+          stage: event.stage,
+          detail: event.detail || record.detail,
+          status: event.status,
+          exitCode: event.exitCode,
+        });
+        if (event.stage === "finished") record.finishedAt = now();
+        if (!prior) events.push(record);
+        t.events = events.slice(-250);
+      },
+      onModel: (model) => {
+        if (t.execution && !control.signal.aborted && t.state === "running") {
+          t.execution.reportedModel = model;
+          save();
+        }
+      },
       onThread: (thread) => {
         t.thread = thread;
         save();
@@ -812,7 +1072,6 @@ async function run(t) {
       onUpdate: (note) => {
         if (t.state === "running" && t.progress !== note) {
           t.progress = note;
-          bus.update(t.id, note);
           save();
         }
       },
@@ -829,7 +1088,7 @@ async function run(t) {
     const review = await verifyDelivery(
       t.cwd,
       t.expected,
-      assignment(t.id).doneWhen ?? [],
+      t.checks ?? criteriaFor(t.expected),
       delivered,
     );
     if (control.signal.aborted || closing) return;
@@ -838,7 +1097,6 @@ async function run(t) {
       t.progress = review.issues;
       t.files = review.files;
       if (t.correction) throw Error("返工后仍未通过验收。" + review.issues);
-      bus.emit("session.error", t);
       await requestRework(t, control);
       return;
     }
@@ -848,22 +1106,30 @@ async function run(t) {
     writeFileSync(path, output, { mode: 0o600, flag: "wx" });
     if (readFileSync(path, "utf8") !== output)
       throw Error("结果文件核对失败。");
-    t.files = [path, ...review.files];
+    const snapshots = await freezeDelivery(destination, t.cwd, review.files);
+    if (control.signal.aborted || closing) return;
+    t.receipt = path;
+    t.outputPaths = review.files;
+    t.files = [path, ...snapshots];
     t.result = output;
     session.status = "finished";
     publishDelivery(t);
-    bus.emit("session.finish", t);
+    if (t.native) {
+      if (desk.awaiting(t.id)) {
+        if (t.reportBack) t.returning = true;
+        desk.finish(t.id, null, output);
+      }
+    }
   } catch (e) {
     if (control.signal.aborted || closing) return;
     session.status = "error";
     t.state = "failed";
     t.finishedAt = now();
     t.progress = e.message;
-    bus.emit("session.error", t);
+    if (t.native) desk.finish(t.id, e);
     message("「" + t.title + "」执行失败。" + e.message, t);
   } finally {
     controllers.delete(t.id);
-    service.turnSettled(t.id);
     if (!closing) {
       save();
       setImmediate(pump);
@@ -872,20 +1138,20 @@ async function run(t) {
 }
 function stop(t) {
   controllers.get(t.id)?.abort();
+  delete t.approvalTicket;
   t.state = "stopped";
   t.finishedAt = now();
   t.progress = "已停止";
   state.sessions[t.id].status = "aborted";
-  if (assignment(t.id).pendingStart) {
-    state.sessions[t.id].instruction = assignment(t.id).pendingStart.content;
-    ports.tasks.clearPendingStart(t.id);
-  }
-  if (t.turn && controllers.has(t.id)) bus.emit("session.abort", t);
   message("已停止「" + t.title + "」。", t);
-  void service.release(t.id).then(() => {
-    save();
-    pump();
-  });
+  if (t.native) {
+    if (desk.awaiting(t.id)) desk.finish(t.id, Error("用户已停止任务。"));
+    if (t.nativeTurn)
+      void desk
+        .request("abort", { sessionId: t.id, turnId: t.nativeTurn })
+        .catch(() => {});
+    return;
+  }
 }
 function act(kind, t) {
   if (!t) return;
@@ -896,41 +1162,26 @@ function act(kind, t) {
     stop(t);
   else if (kind === "approve" && t.state === "approval") {
     t.state = "queued";
+    delete t.approvalTicket;
+    if (t.execution) t.execution.approvedAt = now();
     t.progress = "已批准，等待执行";
-  } else if (
-    kind === "retry" &&
-    ["stopped", "failed", "interrupted"].includes(t.state)
-  ) {
-    t.config = structuredClone(state.settings);
-    t.agent =
-      t.config.agent === "custom" ? basename(t.config.command) : "Codex";
-    t.time = now();
-    t.result = "";
-    t.files = [];
-    delete t.thread;
-    delete t.turn;
-    delete t.review;
-    delete t.correction;
-    delete t.startedAt;
-    delete t.finishedAt;
-    arm(t);
   }
 }
-root.status = "finished";
 for (const t of state.tasks) {
-  if (!t.expected && ["approval", "queued"].includes(t.state)) arm(t);
-  if (
-    t.state === "running" ||
-    (t.state === "queued" && needsConfirm(t.config))
-  ) {
+  if (t.returning) {
+    delete t.returning;
+    if (!t.completion) t.reportError = "上次退出时汇报中断，仍可查看执行结果。";
+  }
+  if (t.continuing) {
+    delete t.continuing;
+    message("上次关闭时补充要求还在提交，请核对后再试。", t);
+  }
+  if (["running", "queued", "approval"].includes(t.state)) {
+    delete t.approvalTicket;
     t.state = "interrupted";
     t.finishedAt = now();
     t.progress = "上次退出时尚未完成，可手动重试。";
     state.sessions[t.id].status = "interrupted";
-    if (assignment(t.id).pendingStart) {
-      state.sessions[t.id].instruction = assignment(t.id).pendingStart.content;
-      ports.tasks.clearPendingStart(t.id);
-    }
   }
   if (t.state === "review") {
     // A legacy pending report has already run. Validate its real files before
@@ -952,7 +1203,32 @@ for (const t of state.tasks) {
     }
   }
 }
-await assignments.recover();
+for (const input of state.pending)
+  if (input.submitted) {
+    input.cancelled = true;
+    const sent = state.messages.find((m) => m.id === input.key);
+    if (sent) sent.deliveryState = "interrupted";
+    message(
+      "上次关闭时这条消息仍在处理，请先核对任务记录。",
+      null,
+      "system",
+      uuid(),
+      input.space,
+    );
+  }
+delete state.backgroundTurn;
+if (state.question && !state.question.conversation) {
+  const origin = state.messages.find(
+    (m) => m.id === state.question.requester?.runId,
+  );
+  state.question.conversation =
+    origin?.conversation || state.engineChat || "main";
+  state.question.space = origin?.space;
+}
 init();
 preparePlanner(state.settings, safeDir);
+if (process.env.BUNNY_SKIP_PREWARM !== "1")
+  void desk.ready().catch((e) => {
+    if (!closing) save({ error: e.message });
+  });
 pump();

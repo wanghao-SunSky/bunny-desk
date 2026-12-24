@@ -1,46 +1,60 @@
 # AGENTS.md
 
-Repository reference for installing, testing, and maintaining Bunny Desk (`v0.2.0`, MIT).
+Engineering guide for building, verifying, and maintaining Bunny Desk `v0.3.0` (MIT License).
 
-## Overview
+## Overview & Entry Points
 
-Bunny Desk is an independent open-source macOS 14+ SwiftUI desktop implementation of MiniMax Code Bunny. It combines a from-scratch SwiftUI app, Codex coordinator adapter, CLI worker runner, SQLite local store, and Markdown reader with orchestration logic extracted from `MiniMax-AI/minimax-code` 0.8.5 (`83d6ef829e74471eef2ab0adfac9fad361c71967`). The app UI is in Simplified Chinese.
+Bunny Desk is an independent open-source macOS 14+ Apple Silicon (`arm64`) desktop app for MiniMax Code Bunny with a native SwiftUI and AppKit UI in Simplified Chinese. It runs the full `createLocalRuntimeHostV2` host from [MiniMax-AI/minimax-code 0.8.5](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967) (`local-runtime-v2`) in a separate process to orchestrate local CLI agents without an official MiniMax client or MiniMax Code login.
 
-## Prerequisites
+- Release tag [v0.3.0](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.0) publishes [Bunny-Desk-0.3.0-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.dmg), [Bunny-Desk-0.3.0-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.zip), and [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/SHA256SUMS).
+- Prebuilt archives bundle Node 22 and `better-sqlite3` with ad-hoc signing and no Apple notarization. Verify only the downloaded archive in the same directory as `SHA256SUMS` using `grep -F 'Bunny-Desk-0.3.0-arm64.dmg' SHA256SUMS | shasum -a 256 -c -` (swap `.dmg` for `.zip` when checking the ZIP). Keep standard macOS Gatekeeper and system security checks intact.
+- User docs live in [README.md](README.md), [README.zh-CN.md](README.zh-CN.md), [RELEASE.md](RELEASE.md), and [llms.txt](llms.txt).
 
-- macOS 14+
-- Xcode Command Line Tools (Swift 5.10+)
-- Node.js 22.13+ and npm
+## Build, Install & Rollback Commands
 
-## Build & Install
+Source builds require macOS 14+, Xcode Command Line Tools (Swift 5.10+), Node.js 22.13+, and npm, plus `python3`, `make`, and Node headers for `better-sqlite3` depending on the local environment.
 
 ```bash
-npm run doctor                               # Verify Swift, Node, and environment
-npm ci --prefix Runtime --ignore-scripts     # Manual runtime dependency install (build scripts also install automatically)
-npm run package                              # Build dist/Bunny Desk.app only
-npm run install:mac                          # Build and install to ~/Applications/Bunny Desk.app
+npm run doctor
+npm ci --prefix Runtime --ignore-scripts
+npm run package
+npm run install:mac
 ```
 
-## Offline acceptance
+- `npm run doctor` checks local prerequisites.
+- `npm ci --prefix Runtime --ignore-scripts` installs Runtime dependencies for runtime tests.
+- `npm run package` produces `dist/Bunny Desk.app` only.
+- `npm run release:mac` builds and verifies a local DMG and ZIP with SHA256SUMS. It never publishes them.
+- `npm run install:mac` installs runtime dependencies automatically and places the app at `~/Applications/Bunny Desk.app`.
+- `npm run install:mac -- --rollback` reverts the installed application bundle only and does not restore user data.
 
-Run `npm ci --prefix Runtime --ignore-scripts && npm run smoke` from the repository root. Expect `PASS approval, request replay, result, recovery`. This uses a temporary profile and a local echo process. No login or model call is needed. A CLI preset can be selected under 设置 → 执行方式 → 自定义程序 → 选择 Agent….
+## Key Tests & Profile Safety
 
-## Testing
+Never modify or delete the user's real profile directory (`~/Library/Application Support/BunnyDesk/`). Always isolate runs with temporary directories or `BUNNY_DESK_PROFILE`.
 
-- `npm ci --prefix Runtime --ignore-scripts && npm test` — synthetic regression suite (safe for CI and local verification).
-- `npm run test:ui` — native macOS UI test suite.
-- `npm run test:live` — live end-to-end tests using logged-in Codex CLI and `agy`; do not run automatically or in unattended loops.
+```bash
+npm ci --prefix Runtime --ignore-scripts
+npm run smoke
+npm test
+```
 
-## Runtime & Data Isolation
+- `npm run smoke` verifies direct dispatch offline in a temporary directory without model login.
+- `npm test` runs the offline regression suite after runtime dependencies are installed.
+- `npm run test:ui` and `npm run test:reader` run on macOS only and require an active graphical session.
+- `npm run test:live` spends real account quota, requires explicit manual invocation, and must stay out of CI or automated acceptance loops.
 
-- Default local profile directory: `~/Library/Application Support/BunnyDesk/`.
-- Set `BUNNY_DESK_PROFILE=/path/to/profile` to isolate test runs from user data.
-- Natural-language coordination requires an authenticated Codex CLI (`codex login`).
-- Direct executor smoke test without coordinator: `/run 只回复 OK 不要调用工具`.
-- External non-interactive CLI test binary: `/bin/cat` (reads stdin, writes stdout, exits `0`).
+## Runtime, Executors & Approval Boundaries
 
-## Maintenance Guidelines
+- **Main chat** uses only a logged-in local Codex CLI (`codex login`) as the Bunny coordinator model. Fixed v0.2 local shortcuts for greetings, progress, and stop are removed. New model responses include the source, call ID and elapsed time. Disconnects report an explicit error while keeping earlier messages intact. The static welcome card on launch is an onboarding guide.
+- **Direct dispatch** via `/run` routes directly to a configured executable external CLI through the V2 dispatch service without a coordinator model.
+- **Settings & connection probe** live in `设置 > 执行` and `设置 > 工具`. Clicking **`检测连接`** reads local Codex default and available models by probing only the CLI process without sending chat requests.
+- **Batched tool calls** are supported by the `local-runtime-v2` kernel for multiple independent tool invocations.
+- We tested **Codex CLI** locally for reading files and writing files after approval. Gemini via `agy`, Claude Code, and OpenCode each completed an approved task and returned a result saved by Bunny Desk. If the separate Google Gemini CLI preset returns `UNSUPPORTED_CLIENT` for your account, select `Gemini · agy` in **设置 → 执行**. Custom non-interactive `stdout` CLIs take an absolute executable path and one argument per line with literal `{prompt}` and `{cwd}` without a shell (`stdin` fallback when `{prompt}` is omitted). `/bin/cat` checks piping only and never produces a model reply.
+- **Approvals & MCP** execute external binaries only after user approval. Permission mode is scoped to the current chat. New chats follow the global default for Codex project writes. Tasks with MCP enabled always require approval. Coordinator chat never uses MCP servers, keeping selected MCP servers restricted to Codex worker tasks. Keep execution approval gates enforced.
 
-- **Upstream boundary**: Core orchestration files (`initializeAssignments`, assignment state transitions, task reports, review plan, file checks, memory file store, conversation search precheck, and coordinator prompt principles) are extracted via `scripts/extract.cjs` and `scripts/context.cjs`. When updating upstream extractions, update `Runtime/upstream/SOURCE`, `Runtime/upstream/NOTICE`, and `Runtime/upstream/LICENSE` together.
-- **Execution safety**: Custom CLI executors must take an absolute binary path and per-line arguments supporting `{prompt}` and `{cwd}`, execute without invoking a shell, inherit the external binary's own permissions, and keep the pre-execution confirmation step intact.
-- **Scope**: Keep Bunny Desk local-first with no bundled credentials, no cloud sync, and no closed-source UI assets.
+## Data, Backups & Maintenance Boundaries
+
+- **Backups** live on the **历史对话** page and are generated manually, right before a confirmed reset, or right before a confirmed restore. Normal quit never triggers an automatic snapshot. External linked projects remain untouched, and switching, resetting, or restoring is blocked while tasks or approvals are active.
+- **Desktop features** cover task details, same-task continuation, version history, per-turn file snapshots, material filtering and starring, question cards, memory, local schedules (requiring the app to stay open), history export/archive/handoff, legacy task continuity via a new upstream task on first continuation, and Markdown tables/code blocks with separate scroll and selection states across Preview and Source modes.
+- **Upstream scripts & notices** include `scripts/bundle-official.mjs` (builds `Runtime/upstream/bunny` with workers, WASM, licenses, `bunny-task` skill, and Bunny prompt), `scripts/extract.cjs` (delivery checks), and `scripts/context.cjs` (memory and search). Keep root `LICENSE` (MIT) and `NOTICE` aligned with `Runtime/upstream/SOURCE`, `Runtime/upstream/NOTICE`, `Runtime/upstream/LICENSE`, `Runtime/upstream/bunny/NOTICE`, and `Runtime/upstream/bunny/npm-THIRD-PARTY-NOTICES.txt`.
+- **Scope & hygiene** keep the SwiftUI and AppKit UI custom-built with no closed-source official desktop assets and no bundled user keys or configs. Expose supported V2 tools only, excluding official cloud services, the full plugin marketplace, and cross-device remote control. Keep role assignments and elapsed durations driven by live runtime events rather than hardcoded constants.

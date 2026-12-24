@@ -6,9 +6,20 @@ import SwiftUI
   @Published var composing = false
   @Published var height: CGFloat = 30
   @Published var focus = 0
+  @Published var context = 0
+  var markedField: NSRange?
+  var finishComposition: (() -> Void)?
+  func leavingConversation() {
+    finishComposition?()
+    context += 1
+  }
   var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-  func fill(_ value: String) {
+  func fill(_ value: String, select field: String? = nil) {
     guard !composing else { return }
+    markedField = field.flatMap { name in
+      let range = (value as NSString).range(of: name, options: .backwards)
+      return range.location != NSNotFound ? range : nil
+    }
     text = value
     focus += 1
   }
@@ -17,14 +28,26 @@ import SwiftUI
 struct EntryBar: View {
   @ObservedObject var buffer: EntryBuffer
   let history: [String]
+  let settings: Preferences
+  private var automaticWrite: Bool {
+    settings.confirmationScope == nil && settings.codexPermission == .always
+  }
   let permissions: () -> Void
   let chooseFiles: () -> Void
   let chooseProject: () -> Void
+  let chooseAttachment: (AttachmentSource) -> Void
+  let tools: () -> Void
+  let pasted: (AttachmentPaste) -> Void
+  let attaching: Bool
+  let requiresConnection: Bool
   let send: (String) -> Void
   @State private var addOpen = false
   @StateObject private var voice = VoiceInput()
   private var expanded: Bool { buffer.height > 30 }
-  private var ready: Bool { !buffer.composing && !buffer.trimmed.isEmpty }
+  private var ready: Bool {
+    (!requiresConnection || buffer.trimmed.hasPrefix("/run ")) && !attaching && !buffer.composing
+      && !buffer.trimmed.isEmpty
+  }
   private func submit() {
     guard ready else { return }
     voice.finish()
@@ -32,9 +55,9 @@ struct EntryBar: View {
   }
   var body: some View {
     ZStack(alignment: .bottom) {
-      MessageInput(buffer: buffer, history: history, submit: submit)
+      MessageInput(buffer: buffer, history: history, submit: submit, pasted: pasted)
         .frame(height: buffer.height)
-        .padding(.leading, expanded ? 6 : 42).padding(.trailing, expanded ? 6 : 104)
+        .padding(.leading, expanded ? 6 : 42).padding(.trailing, expanded ? 6 : 152)
         .padding(.bottom, expanded ? 30 : 0)
       HStack(spacing: 0) {
         Button {
@@ -49,13 +72,32 @@ struct EntryBar: View {
                 addOpen = false
                 chooseFiles()
               } label: {
-                Label("添加文件…", systemImage: "paperclip")
+                Label("添加文件或图片", systemImage: "paperclip")
               }
               Button {
                 addOpen = false
                 chooseProject()
               } label: {
-                Label("关联项目…", systemImage: "folder")
+                Label("添加本地文件夹", systemImage: "folder")
+              }
+              Button {
+                addOpen = false
+                chooseAttachment(.library)
+              } label: {
+                Label("从资料空间添加文件", systemImage: "tray.full")
+              }
+              Divider()
+              Button {
+                addOpen = false
+                chooseAttachment(.skills)
+              } label: {
+                Label("技能", systemImage: "wand.and.stars")
+              }
+              Button {
+                addOpen = false
+                tools()
+              } label: {
+                Label("工具与插件", systemImage: "puzzlepiece.extension")
               }
               Divider()
               Button {
@@ -64,11 +106,20 @@ struct EntryBar: View {
               } label: {
                 Label("直接派单   /run", systemImage: "bolt")
               }
-            }.frame(width: 155, alignment: .leading).buttonStyle(.plain).padding(14)
+            }.frame(width: 186, alignment: .leading).buttonStyle(.plain).padding(14)
           }
         Spacer()
-        Button(action: permissions) { Image(systemName: "shield").frame(width: 30, height: 30) }
-          .buttonStyle(.plain).help("执行权限与模型").accessibilityLabel("执行权限与模型")
+        Button(action: permissions) {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+              Image(systemName: automaticWrite ? "shield.fill" : "shield")
+              Text(settings.permissionLabel).font(.caption)
+            }.fixedSize()
+            Image(systemName: "shield")
+          }.foregroundStyle(automaticWrite ? Color.orange : Color.secondary).frame(
+            minWidth: 25, minHeight: 30)
+        }.buttonStyle(.plain).help(settings.permissionDetail).accessibilityLabel("执行权限与模型")
+          .accessibilityValue(settings.permissionLabel)
         Button {
           if voice.recording { voice.finish() } else { voice.start(buffer) }
         } label: {
@@ -87,21 +138,29 @@ struct EntryBar: View {
         } message: {
           Text(voice.error)
         }
-        Button(action: submit) {
-          Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white).frame(width: 30, height: 30)
-            .background(
-              Color(red: 0.18, green: 0.62, blue: 1).opacity(ready ? 1 : 0.25), in: Circle())
-        }.buttonStyle(.plain).disabled(!ready).accessibilityLabel("发送")
-          .help("发送 ↩  ·  换行 ⇧↩")
+        if attaching {
+          ProgressView().controlSize(.small).frame(width: 30, height: 30).help("正在添加图片")
+        } else {
+          Button(action: submit) {
+            Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold))
+              .foregroundStyle(.white).frame(width: 30, height: 30)
+              .background(
+                Color(red: 0.18, green: 0.62, blue: 1).opacity(ready ? 1 : 0.25), in: Circle())
+          }.buttonStyle(.plain).disabled(!ready).accessibilityLabel("发送")
+            .help("发送 ↩  ·  换行 ⇧↩")
+        }
       }
     }
+    .onChange(of: buffer.context) { _, _ in voice.finish() }
     .onDisappear { voice.finish() }
     .padding(7)
     .animation(.easeOut(duration: 0.14), value: expanded)
-    .background(.white, in: RoundedRectangle(cornerRadius: expanded ? 20 : 22))
-    .overlay(RoundedRectangle(cornerRadius: expanded ? 20 : 22).stroke(Color.black.opacity(0.09)))
-    .shadow(color: .black.opacity(0.075), radius: 20, y: 3)
+    .background {
+      let shape = RoundedRectangle(cornerRadius: expanded ? 20 : 22, style: .continuous)
+      shape.fill(.white)
+        .shadow(color: .black.opacity(0.075), radius: 18, y: 3)
+        .overlay(shape.strokeBorder(Color.black.opacity(0.09)))
+    }
   }
 }
 
@@ -109,6 +168,7 @@ private struct MessageInput: NSViewRepresentable {
   @ObservedObject var buffer: EntryBuffer
   var history: [String]
   var submit: () -> Void
+  var pasted: (AttachmentPaste) -> Void
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSScrollView()
@@ -144,9 +204,16 @@ private struct MessageInput: NSViewRepresentable {
     view.defaultParagraphStyle = paragraph
     view.delegate = context.coordinator
     let coordinator = context.coordinator
+    buffer.finishComposition = { [weak view] in
+      guard let view else { return }
+      if view.hasMarkedText() { view.unmarkText() }
+      view.historyIndex = -1
+      view.undoManager?.removeAllActions(withTarget: view)
+    }
+    view.pasted = { coordinator.parent.pasted($0) }
     view.submit = { coordinator.parent.submit() }
     view.history = { coordinator.parent.history }
-    view.hint = history.isEmpty ? "有想做的事，告诉 Bunny…" : "试试按 ↑ 调出历史记录"
+    view.hint = history.isEmpty ? "问任何问题" : "试试按 ↑ 调出历史记录"
     view.measure = { [weak view] in
       guard let view else { return }
       coordinator.measure(view)
@@ -159,7 +226,7 @@ private struct MessageInput: NSViewRepresentable {
     let coordinator = context.coordinator
     coordinator.parent = self
     guard let view = scroll.documentView as? InputTextView else { return }
-    let hint = history.isEmpty ? "有想做的事，告诉 Bunny…" : "试试按 ↑ 调出历史记录"
+    let hint = history.isEmpty ? "问任何问题" : "试试按 ↑ 调出历史记录"
     if view.hint != hint {
       view.hint = hint
       view.needsDisplay = true
@@ -174,7 +241,17 @@ private struct MessageInput: NSViewRepresentable {
     }
     if coordinator.focus != buffer.focus {
       coordinator.focus = buffer.focus
-      DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+      let field = buffer.markedField
+      let revision = buffer.focus
+      buffer.markedField = nil
+      DispatchQueue.main.async {
+        guard revision == buffer.focus, !view.hasMarkedText() else { return }
+        view.window?.makeFirstResponder(view)
+        if let field, NSMaxRange(field) <= view.string.utf16.count {
+          view.setSelectedRange(field)
+          view.scrollRangeToVisible(field)
+        }
+      }
     }
   }
   @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
@@ -213,6 +290,14 @@ private struct MessageInput: NSViewRepresentable {
     }
   }
   final class InputTextView: NSTextView {
+    var pasted: ((AttachmentPaste) -> Void)?
+    override func paste(_ sender: Any?) {
+      if let pasted, let content = AttachmentPaste.read(.general) {
+        pasted(content)
+      } else {
+        super.paste(sender)
+      }
+    }
     var hint = ""
     var history: (() -> [String])?
     var historyIndex = -1

@@ -2,8 +2,10 @@ import AppKit
 import SwiftUI
 
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
+  private var dock: BunnyDockController?
   func applicationDidFinishLaunching(_ notification: Notification) {
     signal(SIGPIPE, SIG_IGN)
+    dock = BunnyDockController(.shared)
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
   }
@@ -22,7 +24,9 @@ import SwiftUI
   @StateObject private var store = Store.shared
   var body: some Scene {
     Window("Bunny Desk", id: "desk") {
-      Workbench(store: store).frame(minWidth: 940, minHeight: 610).preferredColorScheme(.light)
+      Workbench(store: store).id(store.generation).disabled(store.changingProfile).frame(
+        minWidth: 940, minHeight: 610
+      ).preferredColorScheme(.light)
     }.defaultSize(width: 1190, height: 778).windowStyle(.hiddenTitleBar)
   }
 }

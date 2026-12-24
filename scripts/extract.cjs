@@ -4,11 +4,8 @@ esbuild.build({
   stdin: {
     resolveDir: process.cwd(),
     contents: `
-      export { initializeAssignments } from "./packages/local-runtime-v2/src/service/assignment/initialize.ts";
-      export { assignmentTransitions, SKIP } from "./packages/local-runtime-v2/src/service/session-system/assignment-tasks/repo/transitions.ts";
       export { encodeCriterion, deliverableReader, deliverableSize } from "./packages/local-runtime-v2/src/service/assignment/review-checks/done-checks.ts";
       export { buildReviewPlan } from "./packages/local-runtime-v2/src/service/assignment/review-checks/review-plan.ts";
-      export { RespDataType } from "@mavis/agent-core/protocol/agent-message";
     `,
   },
   bundle: true,
@@ -16,7 +13,7 @@ esbuild.build({
   format: "esm",
   tsconfig: "tsconfig.standalone.json",
   packages: "external",
-  outfile: __dirname + "/../Runtime/upstream/assignments.js",
+  outfile: __dirname + "/../Runtime/upstream/review.js",
   plugins: [
     {
       name: "shake",

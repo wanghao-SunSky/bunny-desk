@@ -1,36 +1,38 @@
 # Bunny Desk
 
-> Independent open-source macOS 14+ SwiftUI desktop implementation of MiniMax Code Bunny (v0.2.0, MIT). Shares core AI agent orchestration logic extracted from MiniMax-AI/minimax-code 0.8.5 and delegates tasks to existing local CLI agents.
+> Independent `v0.3.0` open-source macOS 14+ Apple Silicon desktop app for MiniMax Code Bunny (MIT License). Built with native SwiftUI and AppKit in Simplified Chinese, running the full open-source `local-runtime-v2` host (`createLocalRuntimeHostV2`) in a separate process to orchestrate local Codex CLI, Gemini via `agy`, and custom non-interactive CLI agents.
 
-## Key Facts
+## Out-of-the-Box Entry Points
 
-- Platform: macOS 14+ (source build requires Xcode Command Line Tools Swift 5.10+, Node.js 22.13+, npm; prebuilt release `Bunny-Desk-0.2.0-arm64.zip` is Apple Silicon with bundled Node 22, ad-hoc signed, unnotarized, with `SHA256SUMS`).
-- Local install: `git clone https://github.com/wanghao-SunSky/bunny-desk.git && cd bunny-desk && npm run doctor && npm run install:mac` (installs to `~/Applications/Bunny Desk.app`; `npm run package` outputs `dist/Bunny Desk.app`; manual runtime install: `npm ci --prefix Runtime --ignore-scripts`).
-- Architecture: From-scratch SwiftUI desktop app (Simplified Chinese UI), Codex coordinator adapter, CLI workers, local SQLite storage (`~/Library/Application Support/BunnyDesk/`, override via `BUNNY_DESK_PROFILE`), and Markdown reader.
-- Executors: Natural-language coordinator requires `codex login`; direct `/run` bypass skips the coordinator. Verified executors: Codex CLI, `agy` Gemini. Optional presets (CLI flags checked, live account tests pending): Claude Code, Gemini CLI, OpenCode. Custom non-interactive CLI: stdin/stdout, exit `0`, absolute path, one arg per line, `{prompt}`/`{cwd}`, no shell, pre-execution confirmation, testable with `/bin/cat`.
-- Tests: `npm ci --prefix Runtime --ignore-scripts && npm test` (synthetic regression), `npm run test:ui` (native UI), `npm run test:live` (manual live run with Codex and `agy`).
-- Non-goals: Not an official client, no closed-source UI, no bundled accounts/keys, no cloud sync, no official plugin platform, no general semantic guarantee beyond file-delivery checks with at most one rework pass.
+- [Repository Home](https://github.com/wanghao-SunSky/bunny-desk) — Main GitHub repository.
+- [v0.3.0 Release Tag](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.0) — Bunny Desk `v0.3.0` release page.
+- [Bunny-Desk-0.3.0-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.dmg) — Apple Silicon DMG installer (ad-hoc signed, not notarized).
+- [Bunny-Desk-0.3.0-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.zip) — Apple Silicon ZIP archive (ad-hoc signed, not notarized).
+- [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/SHA256SUMS) — Release checksums for single-file verification.
+- [README.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.md) — English quick start, CLI setup, source build, and scope.
+- [README.zh-CN.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.zh-CN.md) — Simplified Chinese counterpart.
+- [RELEASE.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/RELEASE.md) — Bilingual `v0.3.0` release and upgrade notes.
+- [AGENTS.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/AGENTS.md) — Engineering rules, commands, approvals, and test boundaries.
+- [Workbench Screenshot](https://github.com/wanghao-SunSky/bunny-desk/blob/main/docs/workbench.png) & [Markdown Screenshot](https://github.com/wanghao-SunSky/bunny-desk/blob/main/docs/markdown.png) — App screenshots.
 
-- Offline smoke test: `npm ci --prefix Runtime --ignore-scripts && npm run smoke`
+## Key Commands & Tests
 
-## Documentation
+- **Verify one downloaded file** in the same folder as `SHA256SUMS` using `grep -F 'Bunny-Desk-0.3.0-arm64.dmg' SHA256SUMS | shasum -a 256 -c -` (swap `.dmg` for `.zip` if needed). Keep standard macOS Gatekeeper and system protection enabled.
+- **Build & install from source** on macOS 14+ (Xcode CLT Swift 5.10+, Node 22.13+, npm, plus `python3`, `make`, and Node headers for `better-sqlite3`) using `npm run doctor` and `npm run install:mac` (installs to `~/Applications/Bunny Desk.app`). Use `npm run package` for `dist/Bunny Desk.app` only, and `npm run install:mac -- --rollback` to revert the app bundle only without restoring data.
+- **Offline tests** run via `npm ci --prefix Runtime --ignore-scripts`, `npm run smoke` (temp dir, no model login), and `npm test`. Isolate test runs with temp directories or `BUNNY_DESK_PROFILE` and leave the user's real profile untouched.
+- **UI & live tests** include `npm run test:ui` and `npm run test:reader` (macOS graphical session required), plus `npm run test:live` (consumes real account quota, manual invocation only, excluded from automated acceptance).
 
-- [README (English)](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.md): Project overview, installation, first use, agent adapters, troubleshooting, development, and license.
-- [README (Simplified Chinese)](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.zh-CN.md): Chinese documentation matching the English README.
-- [AGENTS.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/AGENTS.md): Concise setup, test, and maintenance guide for coding agents.
-- [RELEASE.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/RELEASE.md): v0.2.0 release notes, installation, security notes, and out-of-scope items.
-- [Workbench Screenshot](https://github.com/wanghao-SunSky/bunny-desk/blob/main/docs/workbench.png): Native SwiftUI desktop interface screenshot.
+## Architecture, Approvals & Facts
 
-## Upstream & Extraction
+- **Main chat & `/run`** route main conversation exclusively through logged-in local Codex CLI (`codex login`). Fixed v0.2 local shortcuts for greetings, progress, and stop are removed. New model replies show real source, invocation ID, and elapsed time. Disconnects surface an explicit error and keep old messages intact. The static welcome card on launch is an onboarding guide. Explicit `/run` dispatches directly to a configured external CLI without a coordinator model.
+- **Connection probe & executors** use **`检测连接`** in Settings to read local Codex default and available models by testing only the CLI process without sending chat requests. We tested Codex CLI locally for reading files and writing files after approval. Gemini via `agy`, Claude Code, and OpenCode each completed an approved task and returned a result saved by Bunny Desk. If the separate Google Gemini CLI preset returns `UNSUPPORTED_CLIENT` for your account, select `Gemini · agy` in **设置 → 执行**. Custom non-interactive `stdout` CLIs take an absolute executable path and one arg per line with `{prompt}` and `{cwd}` without a shell (`stdin` fallback when `{prompt}` is omitted). `/bin/cat` checks piping only.
+- **Approvals & MCP** execute external CLI binaries only after user approval. Permission mode is scoped to the current chat. New chats follow the global default for Codex project writes. Tasks with MCP enabled always require approval. Coordinator chat never uses MCP servers — only Codex worker tasks use MCP servers selected in `设置 > 工具`.
+- **Kernel & workbench** support batched independent tool calls in `local-runtime-v2`, task details, same-task continuation, version history, per-turn file snapshots, material filtering/starring, question cards, memory, local schedules (while app stays open), history export/archive/handoff, legacy task continuity via new upstream task on first continuation, and Markdown tables/code blocks with independent Preview/Source scroll and selection.
+- **Data, backups & scope** store SQLite at `~/Library/Application Support/BunnyDesk/` (`BUNNY_DESK_PROFILE` override) with no bundled user keys or configs. Snapshots happen only manually in **历史对话**, right before a confirmed reset, or right before a confirmed restore — never automatically on quit. External linked projects stay untouched, and switching is blocked during active tasks or approvals. Custom SwiftUI/AppKit UI and supported V2 tools exclude official cloud services, the full plugin marketplace, and cross-device remote control.
 
-- [MiniMax-AI/minimax-code 0.8.5](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967): Upstream commit for extracted orchestration modules (`initializeAssignments`, assignment state transitions, task reports, review plan, file checks, memory file store, conversation search precheck, coordinator prompt principles).
-- [scripts/extract.cjs](https://github.com/wanghao-SunSky/bunny-desk/blob/main/scripts/extract.cjs): Upstream extraction script.
-- [scripts/context.cjs](https://github.com/wanghao-SunSky/bunny-desk/blob/main/scripts/context.cjs): Context helper script.
-- [Runtime/upstream/SOURCE](https://github.com/wanghao-SunSky/bunny-desk/blob/main/Runtime/upstream/SOURCE): Upstream provenance record.
-- [Runtime/upstream/NOTICE](https://github.com/wanghao-SunSky/bunny-desk/blob/main/Runtime/upstream/NOTICE): Upstream notices.
-- [Runtime/upstream/LICENSE](https://github.com/wanghao-SunSky/bunny-desk/blob/main/Runtime/upstream/LICENSE): Upstream license text.
+## Upstream & Notices
 
-## Releases
-
-- [GitHub Releases](https://github.com/wanghao-SunSky/bunny-desk/releases): Prebuilt Apple Silicon packages and `SHA256SUMS`.
-- [Repository Home](https://github.com/wanghao-SunSky/bunny-desk): Main GitHub repository.
+- [MiniMax-AI/minimax-code 0.8.5](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967) — Upstream commit for `local-runtime-v2`.
+- [scripts/bundle-official.mjs](https://github.com/wanghao-SunSky/bunny-desk/blob/main/scripts/bundle-official.mjs) — Builds `Runtime/upstream/bunny` (workers, WASM, licenses, `bunny-task` skill, Bunny prompt).
+- [scripts/extract.cjs](https://github.com/wanghao-SunSky/bunny-desk/blob/main/scripts/extract.cjs) & [scripts/context.cjs](https://github.com/wanghao-SunSky/bunny-desk/blob/main/scripts/context.cjs) — Delivery checks, memory, and search helpers.
+- Licenses and notices live in root `LICENSE` (MIT) and `NOTICE`, `Runtime/upstream/SOURCE`, `Runtime/upstream/NOTICE`, `Runtime/upstream/LICENSE`, `Runtime/upstream/bunny/NOTICE`, and `Runtime/upstream/bunny/npm-THIRD-PARTY-NOTICES.txt`.

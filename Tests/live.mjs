@@ -39,6 +39,7 @@ try {
   if (!read()) throw Error(s.messages.at(-1).text);
   console.log("planned", read().agent, read().title, read().state);
   await post("send", { text: "你那如何了？" });
+  await wait(() => !s.thinking);
   assert.equal(s.tasks.length, 1);
   if (gemini) {
     assert.equal(read().state, "approval");
@@ -52,6 +53,11 @@ try {
     read().progress,
   );
   assert.equal(read().state, "done");
+  assert.equal(read().execution.custom, gemini);
+  assert.equal(read().execution.approvalRequired, gemini);
+  assert.equal(read().execution.permission, "follow");
+  if (gemini) assert(read().execution.approvedAt > 0);
+  else assert.equal(read().execution.writable, false);
   assert(read().result.includes(gemini ? "391" : expected));
   assert.equal(readFileSync(read().files[0], "utf8"), read().result);
   console.log("PASS agent + file report + status");
@@ -73,7 +79,10 @@ try {
       read().progress,
     );
     assert.equal(readFileSync(join(dir, "output.txt"), "utf8"), expected);
-    console.log("PASS confirmed project write");
+    assert(read().execution.approvedAt > 0);
+    assert.equal(read().execution.writable, true);
+    assert.equal(read().execution.approvalRequired, true);
+    console.log("PASS confirmed project write, permission receipt preserved");
   }
 } finally {
   await end();

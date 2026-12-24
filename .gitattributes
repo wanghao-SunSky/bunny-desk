@@ -1,0 +1,4 @@
+# Keep bundled upstream files byte-identical to the upstream checksum manifest.
+Runtime/upstream/bunny/** -text linguist-vendored
+Runtime/upstream/bunny/engine.mjs -whitespace
+Runtime/upstream/bunny/npm-THIRD-PARTY-NOTICES.txt -whitespace

@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { codex, flags } from "../Runtime/agent.mjs";
 import {
   warmCoordinator,
@@ -15,7 +14,12 @@ const opts = {
   cwd,
   flags: flags(false, {}),
   settings: {},
-  schema: fileURLToPath(new URL("../Runtime/route.json", import.meta.url)),
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["reply"],
+    properties: { reply: { type: "string" } },
+  },
 };
 const marker = crypto.randomUUID().slice(0, 12);
 const check = async (prompt, expected, options = opts) => {
@@ -23,7 +27,6 @@ const check = async (prompt, expected, options = opts) => {
   const value = await coordinate({ ...options, prompt });
   const reply = JSON.parse(value);
   assert.equal(reply.reply, expected);
-  assert.deepEqual(reply.jobs, []);
   console.log(
     "PASS synthetic dispatch",
     Math.round(performance.now() - started),
@@ -42,19 +45,16 @@ try {
   );
   warmCoordinator(opts);
   await delay(3400);
-  await check(
-    "只回复 JSON，jobs 为空数组，reply 精确填入测试编号 " + marker,
-    marker,
-  );
+  await check("只回复 JSON，reply 精确填入测试编号 " + marker, marker);
   await delay(3000);
   await check(
-    "只回复 JSON，jobs 为空数组，reply 填入上次对话的测试编号。若上下文没有提供任何上次编号，仅填 NONE。",
+    "只回复 JSON，reply 填入上次对话的测试编号。若上下文没有提供任何上次编号，仅填 NONE。",
     "NONE",
   );
   const ac = new AbortController();
   const cancel = coordinate({
     ...opts,
-    prompt: "只回复 JSON，jobs 为空数组，reply 填入完整的九九乘法表。",
+    prompt: "只回复 JSON，reply 填入完整的九九乘法表。",
     signal: ac.signal,
     onUpdate(note) {
       if (note === "正在整理思路") ac.abort();
@@ -78,10 +78,10 @@ try {
   const settings = { coordinatorEffort: "medium" };
   const next = { ...opts, settings, flags: flags(false, settings) };
   warmCoordinator(next);
-  await check("只回复 JSON，jobs 为空数组，reply 填入 READY。", "READY", next);
+  await check("只回复 JSON，reply 填入 READY。", "READY", next);
   const interrupted = coordinate({
     ...next,
-    prompt: "只回复 JSON，jobs 为空数组，reply 填入 END。",
+    prompt: "只回复 JSON，reply 填入 END。",
   });
   closeCoordinator();
   await assert.rejects(interrupted, (e) => !e.beforeTurn);

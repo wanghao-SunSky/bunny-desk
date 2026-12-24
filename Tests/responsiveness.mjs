@@ -2,17 +2,6 @@ import assert from "node:assert/strict";
 import { start, end, wait, snapshot as s, post } from "./harness.mjs";
 try {
   await start({ offline: true });
-  for (const text of ["你好", "正在做什么？", "你在干嘛", "到哪一步了"]) {
-    const startTime = performance.now();
-    await post("send", { text });
-    assert.equal(s.thinking, false, text);
-    assert.equal(s.messages.at(-1).role, "assistant");
-    console.log(
-      text,
-      Math.round(performance.now() - startTime),
-      "ms including test polling",
-    );
-  }
   await post("settings", {
     value: {
       ...s.settings,
@@ -22,7 +11,7 @@ try {
     },
   });
   await post("send", {
-    text: "请实际读取当前项目下的 sample.txt，只回复六位数字。",
+    text: "/run 请实际读取当前项目下的 sample.txt，只回复六位数字。",
   });
   await wait(() => s.tasks.length > 0);
   assert.equal(s.tasks[0].state, "approval");

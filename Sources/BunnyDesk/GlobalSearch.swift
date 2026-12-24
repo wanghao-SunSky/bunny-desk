@@ -39,7 +39,12 @@ struct GlobalSearch: View {
     var rows = [
       Result("推荐操作", "square.and.pencil", "newChat", "", "新对话"),
       Result("推荐操作", "folder.badge.plus", "newSpace", "", "新建事项"),
-      Result("推荐操作", "gearshape", "settings", "", "设置"),
+      Result("推荐操作", "gearshape", "settings", "0", "设置 · 模型与执行器"),
+      Result("推荐操作", "shield", "settings", "1", "授权模式"),
+      Result("推荐操作", "brain", "settings", "2", "记忆"),
+      Result("推荐操作", "clock", "settings", "3", "定时任务"),
+      Result("推荐操作", "wrench.and.screwdriver", "settings", "5", "工具与插件"),
+      Result("推荐操作", "bolt", "direct", "", "直接派单 /run"),
     ].filter { matches($0.title) }
 
     let history = store.state.history ?? []
@@ -52,6 +57,26 @@ struct GlobalSearch: View {
       rows.append(Result(idle ? "最近事项" : "事项", "folder", "space", space.id, space.name, subtitle))
     }
     if !idle {
+      var paths = Set<String>()
+      for space in store.state.spaces {
+        let files = SpaceMaterials(
+          space: space, tasks: store.state.tasks.filter { $0.space == space.id }
+        ).files
+        for file in files
+        where !file.hidden && file.path.hasPrefix("/") && matches(file.name) && paths.count < 30 {
+          if paths.insert(file.path).inserted {
+            rows.append(Result("资料", "doc", "file", file.path, file.name, space.name))
+          }
+        }
+      }
+      for task in store.state.tasks.reversed().lazy.filter({
+        matches($0.title) || matches($0.prompt) || $0.id == text
+      }).prefix(30) {
+        rows.append(
+          Result(
+            "任务", "checklist", "task", task.id, task.title, status(task.state) + " · " + task.agent)
+        )
+      }
       for hit in store.matches {
         let chat = history.first { $0.id == hit.conversation }?.title ?? "对话"
         let time = Date(timeIntervalSince1970: hit.time / 1000).formatted(
