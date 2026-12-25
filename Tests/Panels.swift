@@ -122,7 +122,11 @@ import SwiftUI
       contentRect: bounds, styleMask: [.titled, .fullSizeContentView], backing: .buffered,
       defer: false)
     window.isReleasedWhenClosed = false
-    let view = NSHostingView(rootView: Workbench(store: store).preferredColorScheme(.light))
+    let suite = "bunny.desk.panels-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let view = NSHostingView(
+      rootView: Workbench(store: store).defaultAppStorage(defaults).preferredColorScheme(.light))
     window.contentView = view
     view.frame = bounds
     window.orderBack(nil)
@@ -150,21 +154,25 @@ import SwiftUI
         to: URL(fileURLWithPath: folder).appendingPathComponent("switch-" + name + ".png"))
     }
 
-    func point(_ prefix: String, includingText: Bool = false) -> NSPoint? {
+    func point(_ prefix: String, includingText: Bool = false, left: Bool = false) -> NSPoint? {
       let candidates = elements(in: view, includingText: includingText).filter { item in
         item.labels.contains(where: { $0.hasPrefix(prefix) })
       }
       for item in candidates {
         let mouse = window.convertPoint(fromScreen: NSPoint(x: item.frame.midX, y: item.frame.midY))
-        if mouse.x > bounds.midX && bounds.contains(mouse) { return mouse }
+        if (left ? mouse.x < bounds.midX : mouse.x > bounds.midX) && bounds.contains(mouse) {
+          return mouse
+        }
       }
       return nil
     }
     var samples = [String: [Double]]()
     var count = 0
-    var measuring = true
-    func click(_ label: String, _ action: String, expect target: String) {
-      guard let loc = point(label) else { fatalError("Missing button \(label) before \(action)") }
+    var measuring = false
+    func click(_ label: String, _ action: String, expect target: String, left: Bool = false) {
+      guard let loc = point(label, left: left) else {
+        fatalError("Missing button \(label) before \(action)")
+      }
       func make(_ type: NSEvent.EventType) -> NSEvent {
         .mouseEvent(
           with: type, location: loc, modifierFlags: [],
@@ -192,7 +200,7 @@ import SwiftUI
       count += 1
       if measuring { samples[action, default: []].append(ms) }
       print("switch", action, String(format: "%.2f", ms))
-      guard point(target, includingText: true) != nil else {
+      guard point(target, includingText: true, left: left) != nil else {
         fatalError("After \(action), missing \(target)")
       }
     }
@@ -203,6 +211,179 @@ import SwiftUI
     text.insertText("验收草稿", replacementRange: NSRange(location: 0, length: 0))
     advance(0.04)
     text.setSelectedRange(NSRange(location: 2, length: 0))
+    // Measure the rendered chat edge in window points, independent of the split implementation.
+    let chatScroll = nodes(view).compactMap { $0 as? NSScrollView }.first {
+      let rect = $0.convert($0.bounds, to: nil)
+      return rect.height > 200 && rect.minX < 2 && rect.width > 300
+    }!
+    func edge() -> CGFloat { chatScroll.convert(chatScroll.bounds, to: nil).maxX }
+    func endGap() -> CGFloat {
+      chatScroll.documentView!.bounds.maxY - chatScroll.documentVisibleRect.maxY
+    }
+    let initial = edge()
+    precondition(endGap() < 8, "Conversation did not start on its latest message")
+    var dragTimes: [Double] = []
+    func drag(_ dx: CGFloat, offset: CGFloat = 0, steps: Int = 1, clicks: Int = 1) {
+      let start = edge()
+      let previousCount = dragTimes.count
+      // A double-click starts with a complete first click on the same control.
+      if clicks == 2 { drag(0) }
+      func mouse(_ kind: NSEvent.EventType, _ delta: CGFloat) {
+        let loc = NSPoint(x: start + 0.5 + offset + delta, y: bounds.midY)
+        let event = NSEvent.mouseEvent(
+          with: kind, location: loc, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: count, clickCount: clicks,
+          pressure: kind == .leftMouseUp ? 0 : 1)!
+        let before = CACurrentMediaTime()
+        window.sendEvent(event)
+        draw()
+        if steps > 1 && kind == .leftMouseDragged {
+          dragTimes.append((CACurrentMediaTime() - before) * 1000)
+          if abs(edge() - start - delta) > 1 {
+            print("FAIL live resize", start, delta, edge())
+            store.shutdown()
+            exit(1)
+          }
+        }
+      }
+      mouse(.leftMouseDown, 0)
+      if dx != 0 {
+        for step in 1...steps {
+          autoreleasepool { mouse(.leftMouseDragged, dx * CGFloat(step) / CGFloat(steps)) }
+        }
+      }
+      mouse(.leftMouseUp, dx)
+      advance(0.035)
+      print("drag", start, dx, "result", edge(), clicks, "clicks")
+      if steps > 1 { print("timings", metrics(Array(dragTimes.dropFirst(previousCount)).sorted())) }
+    }
+    drag(-112, offset: 5, steps: 28)
+    precondition(abs(edge() - initial + 112) <= 1)
+    precondition(endGap() < 8, "Drag moved the chat away from the latest message")
+    drag(112, offset: -5, steps: 28)
+    precondition(abs(edge() - initial) <= 1)
+    drag(-1000)
+    precondition(abs(edge() - 360) <= 1)
+    print("narrow input", text.enclosingScrollView!.contentSize.width)
+    text.setMarkedText(
+      "ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: text.selectedRange())
+    advance(0.025)
+    precondition(text.hasMarkedText())
+    text.insertText("你", replacementRange: text.markedRange())
+    advance(0.04)
+    let composerScroll = text.enclosingScrollView!
+    let singleLineWidth = composerScroll.contentSize.width
+    func checkVisibleText(_ expected: String) {
+      precondition(text.string == expected && window.firstResponder === text)
+      for index in expected.indices {
+        let range = NSRange(index..<expected.index(after: index), in: expected)
+        let glyph = text.firstRect(forCharacterRange: range, actualRange: nil)
+        let point = window.convertPoint(fromScreen: NSPoint(x: glyph.midX, y: glyph.midY))
+        precondition(
+          composerScroll.bounds.contains(composerScroll.convert(point, from: nil)),
+          "A character was clipped after resizing the composer")
+      }
+    }
+    for count in [7, 8, 9, 6, 5] {
+      let extra = String(repeating: "好", count: count - 5)
+      text.insertText(
+        extra, replacementRange: NSRange(location: 3, length: text.string.utf16.count - 5))
+      advance(0.36)
+      var widths = [CGFloat]()
+      for _ in 0..<12 {
+        advance(0.015)
+        widths.append(composerScroll.contentSize.width)
+      }
+      print("narrow composition", count, widths.min()!, widths.max()!)
+      precondition(
+        widths.max()! - widths.min()! < 1 && (widths.last! > singleLineWidth + 100) == (count >= 7),
+        "Composer did not settle at the expected width")
+      checkVisibleText("验收你" + extra + "草稿")
+    }
+    text.insertText(
+      "甲乙丙丁戊己庚辛", replacementRange: NSRange(location: 0, length: text.string.utf16.count))
+    advance(0.35)
+    try capture("eight")
+    for delta in [100, -100] {
+      drag(CGFloat(delta), steps: 10)
+      advance(0.35)
+      checkVisibleText("甲乙丙丁戊己庚辛")
+    }
+    text.insertText("壬", replacementRange: text.selectedRange())
+    advance(0.2)
+    precondition(text.string == "甲乙丙丁戊己庚辛壬")
+    for _ in 0..<3 {
+      text.deleteBackward(nil)
+      advance(0.12)
+    }
+    advance(0.25)
+    precondition(composerScroll.contentSize.width == singleLineWidth)
+    checkVisibleText("甲乙丙丁戊己")
+    try capture("back-six")
+    // During a collapse AppKit may try to follow the caret before the document
+    // view has caught up with its narrower viewport.
+    let clip = composerScroll.contentView
+    let compactSize = text.frame.size
+    text.setFrameSize(NSSize(width: compactSize.width + 100, height: compactSize.height))
+    let proposed = clip.bounds.offsetBy(dx: 42, dy: 0)
+    let constrained = clip.constrainBoundsRect(proposed)
+    text.setFrameSize(compactSize)
+    precondition(abs(constrained.minX - text.frame.minX) < 1, "Wrapped input scrolled horizontally")
+    advance(0.05)
+    checkVisibleText("甲乙丙丁戊己")
+    text.insertText(
+      "验收你草稿", replacementRange: NSRange(location: 0, length: text.string.utf16.count))
+    advance(0.35)
+    precondition(text.string == "验收你草稿", "Failed to restore the test draft before the drag")
+    text.setSelectedRange(NSRange(location: 3, length: 0))
+    print("PASS stable narrow composer at the single-line wrapping boundary")
+    drag(1500)
+    precondition(text.string == "验收你草稿", "Narrow input lost its composition after a resize")
+    precondition(text.selectedRange() == NSRange(location: 3, length: 0))
+    text.deleteBackward(nil)
+    advance(0.05)
+    precondition(text.selectedRange() == NSRange(location: 2, length: 0))
+    precondition(abs(view.bounds.width - edge() - 331) <= 1)
+    drag(0, clicks: 2)
+    precondition(abs(edge() - initial) <= 1)
+    precondition(text.string == "验收草稿" && window.firstResponder === text)
+    precondition(text.selectedRange().location == 2)
+    print("PASS continuous native resize, both hit margins, limits, double-click and caret")
+    guard let splitter = nodes(view).first(where: { $0.accessibilityRole() == .splitter }) else {
+      fatalError("Missing accessible divider")
+    }
+    precondition(splitter.accessibilityPerformIncrement())
+    advance(0.04)
+    precondition(abs(edge() - initial + 20) <= 1)
+    precondition(splitter.accessibilityPerformDecrement())
+    advance(0.04)
+    precondition(abs(edge() - initial) <= 1)
+    drag(0, clicks: 2)
+    print("PASS accessible width controls and narrow Chinese input")
+    precondition(endGap() < 8, "Reset lost the end of the conversation")
+    if env["PANEL_STRESS"] == "1" {
+      chatScroll.contentView.scroll(to: NSPoint(x: 0, y: 1000))
+      chatScroll.reflectScrolledClipView(chatScroll.contentView)
+      advance(0.25)
+      let y = chatScroll.documentVisibleRect.minY
+      drag(-76, steps: 19)
+      drag(76, steps: 19)
+      precondition(
+        abs(chatScroll.documentVisibleRect.minY - y) < 100, "Manual history lost on resize")
+      store.state.focusMessage = "chat-300"
+      advance(0.3)
+      precondition(
+        chatScroll.documentVisibleRect.minY > 4000 && endGap() > 500, "History lookup failed")
+      store.state.focusMessage = nil
+      advance(0.05)
+      click("回到最新", "latest", expect: "历史对话", left: true)
+      advance(0.3)
+      print("end after latest", endGap())
+      precondition(endGap() < 8, "Back to latest failed after history lookup")
+      print("PASS history reading position, message lookup and latest after resize")
+    }
+    measuring = true
     let iterations = Int(env["PANEL_CYCLES"] ?? "") ?? (env["PANEL_STRESS"] == "1" ? 30 : 6)
     precondition(iterations >= 3)
     for _ in 0..<iterations {
@@ -272,12 +453,43 @@ import SwiftUI
 
     click("事项样本0,", "enter", expect: "任务  ")
     click("资料  ", "lib", expect: "添加资料")
+    drag(-96, steps: 12)
     click("切换面板大小", "zoom", expect: "切换面板大小")
     click("切换面板大小", "reset", expect: "添加资料")
     click("收起工作台", "hide", expect: "展开工作台")
     click("展开工作台", "expand-panel", expect: "添加资料")
     precondition(text.string == "验收草稿" && nodes(view).contains { $0 === text })
-    print("PASS zoom and collapse preserve draft, composer and selected tab")
+    precondition(abs(edge() - initial + 96) <= 1)
+    drag(0, clicks: 2)
+    precondition(abs(edge() - initial) <= 1, "Double-click after expand must reset width")
+    print("PASS zoom and collapse preserve custom width, draft, composer and selected tab")
+    drag(-300)
+    let wide = edge()
+    window.setContentSize(NSSize(width: 940, height: bounds.height))
+    advance(0.09)
+    precondition(abs(edge() - 360) <= 1)
+    click("历史对话", "history-open", expect: "收起历史对话", left: true)
+    precondition(abs(chatScroll.bounds.width - 360) <= 1)
+    let narrow = WorkbenchLayout(available: 940 - 241, historyOpen: true, preference: 0)
+    guard let target = narrow.widenTarget else { fatalError("Missing widen action") }
+    precondition(narrow.clamped(target) == 338)
+    precondition(
+      WorkbenchLayout(available: 940, historyOpen: false, preference: target).width == 520)
+    try capture("narrow")
+    window.setContentSize(bounds.size)
+    advance(0.09)
+    click("收起历史对话", "history-close", expect: "历史对话", left: true)
+    precondition(abs(edge() - wide) <= 1, "Clamping must not overwrite the preferred width")
+    drag(0, clicks: 2)
+    click("历史对话", "history-open", expect: "收起历史对话", left: true)
+    let triple = edge()
+    drag(-68, steps: 17)
+    precondition(abs(edge() - triple + 68) <= 1)
+    click("收起历史对话", "history-close", expect: "历史对话", left: true)
+    precondition(abs(edge() - triple + 68) <= 1)
+    drag(0, clicks: 2)
+    precondition(abs(edge() - initial) <= 1)
+    print("PASS window resize, history, clamping and restore")
     click("任务  ", "jobs2", expect: "已结束")
     if point("报告任务0,") == nil { click("已结束", "expand2", expect: "报告任务0,") }
     try capture("jobs")
@@ -294,6 +506,9 @@ import SwiftUI
     let editor = input.currentEditor() as! NSTextView
     editor.insertText("任务草稿零", replacementRange: NSRange(location: 0, length: 0))
     advance(0.04)
+    drag(-96, steps: 12)
+    drag(96, steps: 12)
+    precondition(window.firstResponder === editor && editor.string == "任务草稿零")
     let detailScroll = rightScroll()
     detailScroll.contentView.scroll(to: NSPoint(x: 0, y: 75))
     detailScroll.reflectScrolledClipView(detailScroll.contentView)
@@ -337,7 +552,8 @@ import SwiftUI
     var fresh = snapshot
     fresh.spaces[0].files = [profile + "/new.md"]
     fresh.spaces[0].fileTimes = [profile + "/new.md": Date().timeIntervalSince1970 * 1000]
-    try "内容".write(toFile: profile + "/new.md", atomically: true, encoding: .utf8)
+    try snapshot.tasks[0].result.write(
+      toFile: profile + "/new.md", atomically: true, encoding: .utf8)
     store.state = fresh
     advance(0.09)
     let total = env["PANEL_STRESS"] == "1" ? 118 : 2
@@ -345,8 +561,59 @@ import SwiftUI
     precondition(point("已显示 \(total - 1) / \(total) 项", includingText: true) != nil)
     try capture("library")
     click("new.md", "doc", expect: "关闭文档")
-    advance(0.09)
+    func sourceView() -> NSTextView? {
+      nodes(view).compactMap { $0 as? NSTextView }.first { $0.string == snapshot.tasks[0].result }
+    }
+    for _ in 0..<60 {
+      if sourceView() != nil { break }
+      advance(0.05)
+    }
+    guard let source = sourceView(),
+      let reader = nodes(view).compactMap({ $0 as? NSSegmentedControl }).first(where: {
+        $0.segmentCount == 2 && $0.label(forSegment: 1) == "源码"
+      }), let action = reader.action
+    else { fatalError("Markdown document did not load") }
+    func mode(_ segment: Int) {
+      reader.selectedSegment = segment
+      precondition(reader.sendAction(action, to: reader.target))
+      advance(0.03)
+    }
+    for i in [0, 1] {
+      if i == 1 {
+        mode(1)
+        source.setSelectedRange(NSRange(location: 36, length: 5))
+      }
+      print("Markdown resize", i)
+      drag(-96, steps: 24)
+      drag(96, steps: 24)
+      precondition(reader.selectedSegment == i && sourceView() === source)
+    }
+    mode(0)
+    let oldWidth = source.enclosingScrollView!.frame.width
+    drag(-80, steps: 16)
+    precondition(abs(source.enclosingScrollView!.frame.width - oldWidth) <= 1)
+    mode(1)
+    precondition(abs(source.enclosingScrollView!.frame.width - oldWidth - 80) <= 1)
+    precondition(source.selectedRange() == NSRange(location: 36, length: 5))
+    drag(0, clicks: 2)
+    print("PASS long Markdown, selected mode, source and selection through resize")
+    store.state.settings.permission = "bypassPermissions"
+    advance(0.05)
+    click("收起工作台", "hide-reader", expect: "展开工作台")
+    click("设置", "gear", expect: "保存")
+    precondition(point("关闭文档") == nil, "Collapsed reader obscured settings")
+    click("收起工作台", "hide-settings", expect: "展开工作台")
+    store.state.settings.permission = "default"
+    advance(0.08)
+    click("展开工作台", "return-settings", expect: "保存")
+    precondition(point("权限未保存", includingText: true) == nil, "Stale permission in settings")
+    click("取消", "close-settings", expect: "new.md")
+    click("new.md", "doc-again", expect: "关闭文档")
     click("关闭文档", "close", expect: "new.md")
+    print("PASS settings from collapsed reader, external permission refresh and return")
+    print("resize", metrics(dragTimes.sorted()))
+    let dragP95 = dragTimes.sorted()[Int(ceil(0.95 * Double(dragTimes.count))) - 1]
+    precondition(dragP95 < 50 && dragTimes.max()! < 180, "Slow continuous resize")
     click("星标", "filter", expect: "暂无展示的文件")
     click("动态", "activity-filter", expect: "事项0的第1次状态更新")
     click("资料  ", "filtered", expect: "暂无展示的文件")

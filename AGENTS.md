@@ -1,18 +1,18 @@
 # AGENTS.md
 
-Engineering guide for building, verifying, and maintaining Bunny Desk `v0.3.0` (MIT License).
+Engineering guide for building, verifying, and maintaining Bunny Desk `v0.3.1` (MIT License).
 
 ## Overview & Entry Points
 
 Bunny Desk is an independent open-source macOS 14+ Apple Silicon (`arm64`) desktop app for MiniMax Code Bunny with a native SwiftUI and AppKit UI in Simplified Chinese. It runs the full `createLocalRuntimeHostV2` host from [MiniMax-AI/minimax-code 0.8.5](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967) (`local-runtime-v2`) in a separate process to orchestrate local CLI agents without an official MiniMax client or MiniMax Code login.
 
-- Release tag [v0.3.0](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.0) publishes [Bunny-Desk-0.3.0-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.dmg), [Bunny-Desk-0.3.0-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.zip), and [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/SHA256SUMS).
-- Prebuilt archives bundle Node 22 and `better-sqlite3` with ad-hoc signing and no Apple notarization. Verify only the downloaded archive in the same directory as `SHA256SUMS` using `grep -F 'Bunny-Desk-0.3.0-arm64.dmg' SHA256SUMS | shasum -a 256 -c -` (swap `.dmg` for `.zip` when checking the ZIP). Keep standard macOS Gatekeeper and system security checks intact.
+- Release tag [v0.3.1](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.1) publishes [Bunny-Desk-0.3.1-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/Bunny-Desk-0.3.1-arm64.dmg), [Bunny-Desk-0.3.1-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/Bunny-Desk-0.3.1-arm64.zip), and [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/SHA256SUMS).
+- Prebuilt archives bundle Node 22 and `better-sqlite3` with ad-hoc signing and no Apple notarization. Verify only the downloaded archive in the same directory as `SHA256SUMS` using `grep -F 'Bunny-Desk-0.3.1-arm64.dmg' SHA256SUMS | shasum -a 256 -c -` (swap `.dmg` for `.zip` when checking the ZIP). Keep standard macOS Gatekeeper and system security checks intact.
 - User docs live in [README.md](README.md), [README.zh-CN.md](README.zh-CN.md), [RELEASE.md](RELEASE.md), and [llms.txt](llms.txt).
 
 ## Build, Install & Rollback Commands
 
-Source builds require macOS 14+, Xcode Command Line Tools (Swift 5.10+), Node.js 22.13+, and npm, plus `python3`, `make`, and Node headers for `better-sqlite3` depending on the local environment.
+Source builds require macOS 14+, Xcode Command Line Tools (Swift 5.10+), Node.js 22.19+ (22.x) or 24.2 through 26, and npm, plus `python3`, `make`, and Node headers for `better-sqlite3` depending on the local environment.
 
 ```bash
 npm run doctor
@@ -41,6 +41,7 @@ npm test
 - `npm run smoke` verifies direct dispatch offline in a temporary directory without model login.
 - `npm test` runs the offline regression suite after runtime dependencies are installed.
 - `npm run test:ui` and `npm run test:reader` run on macOS only and require an active graphical session.
+- `npm run test:panels` checks real divider drags, layout limits, keyboard focus and page switches. Set `PANEL_STRESS=1` to run the larger fixture.
 - `npm run test:live` spends real account quota, requires explicit manual invocation, and must stay out of CI or automated acceptance loops.
 
 ## Runtime, Executors & Approval Boundaries

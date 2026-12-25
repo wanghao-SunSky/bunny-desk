@@ -300,6 +300,7 @@ struct SpaceBrowser: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 17, pinnedViews: [.sectionHeaders]) {
           Text(space.name).font(.system(size: 16, weight: .semibold)).textSelection(.enabled)
+            .padding(.top, 8)
           if !space.project.isEmpty {
             ForEach(space.projects ?? [space.project], id: \.self) { project in
               HStack {
@@ -358,9 +359,9 @@ struct SpaceBrowser: View {
               Spacer()
             }.padding(.top, 8).overlay(alignment: .bottom) {
               Rectangle().fill(Color.black.opacity(0.08)).frame(height: 1)
-            }.background(Color.white)
+            }.padding(.bottom, 8).background(Color.white)
           }
-        }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 25)
+        }.padding(.horizontal, 20).padding(.bottom, 25)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
     }

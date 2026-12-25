@@ -9,7 +9,7 @@ let blue = Color(red: 0.23, green: 0.65, blue: 0.98)
 struct Workbench: View {
   @ObservedObject var store: Store
   @State private var sidebar = true
-  @State private var widePanel = false
+  @AppStorage("workbenchWidth") private var workbenchWidth = 0.0
   @State private var detailsOnly = false
   @State private var preview: URL?
   @State private var document: DocumentFile?
@@ -56,29 +56,16 @@ struct Workbench: View {
   var body: some View {
     GeometryReader { geometry in
       let available = max(0, geometry.size.width - (historyOpen ? 241 : 0))
-      let standard = min(440, max(350, (NSScreen.main?.visibleFrame.width ?? 1250) * 0.3))
-      let pane = min(available, historyOpen ? 330 : widePanel ? 520 : standard)
-      let chat = max(0, available - (sidebar ? pane + 1 : 0))
+      let layout = WorkbenchLayout(
+        available: available, historyOpen: historyOpen, preference: workbenchWidth)
       HStack(spacing: 0) {
         if historyOpen {
           historyPanel.frame(width: 240)
           Rectangle().fill(Color.black.opacity(0.08)).frame(width: 1)
         }
-        conversation
-          .frame(width: chat, height: geometry.size.height)
-          .frame(width: detailsOnly ? 0 : chat)
-          .clipped()
-          .opacity(detailsOnly ? 0 : 1)
-          .allowsHitTesting(!detailsOnly)
-          .accessibilityHidden(detailsOnly)
-        Rectangle().fill(Color.black.opacity(0.08)).frame(width: sidebar && !detailsOnly ? 1 : 0)
-        sidePanel
-          .frame(width: detailsOnly ? available : pane, height: geometry.size.height)
-          .frame(width: sidebar ? nil : 0)
-          .clipped()
-          .opacity(sidebar ? 1 : 0)
-          .allowsHitTesting(sidebar)
-          .accessibilityHidden(!sidebar)
+        WorkbenchSplit(
+          layout: layout, height: geometry.size.height, sidebar: sidebar, detailsOnly: detailsOnly,
+          preference: $workbenchWidth, conversation: conversation, panel: sidePanel(layout))
       }
     }
     .background(Color.white).foregroundStyle(ink)
@@ -578,6 +565,7 @@ struct Workbench: View {
         if !sidebar {
           iconButton("gearshape", "设置") {
             sidebar = true
+            document = nil
             settingsOpen = true
           }
           iconButton("sidebar.right", "展开工作台") { sidebar = true }
@@ -603,10 +591,9 @@ struct Workbench: View {
         .background(.white, in: Capsule()).shadow(color: .black.opacity(0.08), radius: 7, y: 2)
       }.padding(.top, -24).padding(.bottom, 11)
       ScrollViewReader { proxy in
-        ScrollView {
-          LazyVStack(
-            alignment: .leading, spacing: store.state.settings.compactMessages == true ? 4 : 10
-          ) {
+        TranscriptScroll {
+          let spacing: CGFloat = store.state.settings.compactMessages == true ? 4 : 10
+          VStack(alignment: .leading, spacing: spacing) {
             if store.state.messages.isEmpty && search.isEmpty && !filterSpace {
               bubble("我是 Bunny，你的 AI 管家。", user: false)
               bubble("手头的工作、想推进的计划，都可以交给我。我会安排任务分头推进，完成后先检查结果。需要你决定时，再来找你。", user: false)
@@ -628,19 +615,21 @@ struct Workbench: View {
               messages.filter { $0.source?.kind == "model" }.flatMap { m in
                 (m.taskIds ?? []).map { $0 + "|" + m.text }
               })
-            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-              if index == 0 || message.time - messages[max(0, index - 1)].time > 300_000 {
-                Text(dateLabel(message.time)).font(.system(size: 11)).foregroundStyle(.tertiary)
-                  .frame(maxWidth: .infinity).padding(.vertical, 8)
+            // Keep the last two exchanges out of the lazy height estimate. A long
+            // report at the bottom can otherwise shift the scroll position on resize.
+            let rows = Array(messages.enumerated())
+            let recent = 4
+            if rows.count > recent {
+              LazyVStack(alignment: .leading, spacing: spacing) {
+                ForEach(rows.dropLast(recent), id: \.element.id) { index, message in
+                  transcriptRow(
+                    message, previous: index > 0 ? messages[index - 1] : nil, summaries: summaries)
+                }
               }
-              messageView(
-                message,
-                summarized: message.source?.kind == "worker"
-                  && summaries.contains((message.task ?? "") + "|" + message.text)
-              ).id(message.id)
-                .background(
-                  store.state.focusMessage == message.id ? Color.yellow.opacity(0.11) : Color.clear,
-                  in: RoundedRectangle(cornerRadius: 14))
+            }
+            ForEach(rows.suffix(recent), id: \.element.id) { index, message in
+              transcriptRow(
+                message, previous: index > 0 ? messages[index - 1] : nil, summaries: summaries)
             }
             if let item = store.state.planning {
               StreamingReply(stream: store.stream) {
@@ -745,6 +734,23 @@ struct Workbench: View {
         return !files.isEmpty
       }.frame(maxWidth: 768).padding(.horizontal, 28).padding(.bottom, 20)
     }
+  }
+
+  @ViewBuilder private func transcriptRow(_ message: Chat, previous: Chat?, summaries: Set<String>)
+    -> some View
+  {
+    if previous.map({ message.time - $0.time > 300_000 }) ?? true {
+      Text(dateLabel(message.time)).font(.system(size: 11)).foregroundStyle(.tertiary)
+        .frame(maxWidth: .infinity).padding(.vertical, 8)
+    }
+    messageView(
+      message,
+      summarized: message.source?.kind == "worker"
+        && summaries.contains((message.task ?? "") + "|" + message.text)
+    ).id(message.id)
+      .background(
+        store.state.focusMessage == message.id ? Color.yellow.opacity(0.11) : Color.clear,
+        in: RoundedRectangle(cornerRadius: 14))
   }
 
   private func bubble(_ text: String, user: Bool) -> some View {
@@ -919,11 +925,12 @@ struct Workbench: View {
     }
   }
 
-  private var sidePanel: some View {
+  private func sidePanel(_ layout: WorkbenchLayout) -> some View {
     WorkbenchSidebar(
       store: store, document: $document, settingsOpen: $settingsOpen,
       initialTab: $initialTab, routineID: $routineID, sidebar: $sidebar,
-      widePanel: $widePanel, historyOpen: $historyOpen, detailsOnly: $detailsOnly, newChat: newChat
+      layout: layout, workbenchWidth: $workbenchWidth, historyOpen: $historyOpen,
+      detailsOnly: $detailsOnly, newChat: newChat
     ) {
       SpaceBrowser(
         store: store, followUps: followUps, selectedSpace: $selectedSpace,
@@ -1078,6 +1085,30 @@ func iconButton(_ symbol: String, _ hint: String, action: @escaping () -> Void) 
   }.buttonStyle(.plain).help(hint)
 }
 
+private struct TranscriptScroll<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    #if compiler(>=6.0)
+      if #available(macOS 15, *) {
+        ScrollView { content }.defaultScrollAnchor(.bottom, for: .sizeChanges)
+      } else {
+        legacyScroll
+      }
+    #else
+      legacyScroll
+    #endif
+  }
+
+  private var legacyScroll: some View {
+    GeometryReader { viewport in
+      ScrollView {
+        content.frame(minHeight: viewport.size.height, alignment: .top)
+      }.defaultScrollAnchor(.bottom)
+    }
+  }
+}
+
 private struct WorkbenchSidebar<Content: View>: View {
   @ObservedObject var store: Store
   @Binding var document: DocumentFile?
@@ -1085,7 +1116,8 @@ private struct WorkbenchSidebar<Content: View>: View {
   @Binding var initialTab: Int
   @Binding var routineID: String?
   @Binding var sidebar: Bool
-  @Binding var widePanel: Bool
+  let layout: WorkbenchLayout
+  @Binding var workbenchWidth: Double
   @Binding var historyOpen: Bool
   @Binding var detailsOnly: Bool
   let newChat: () -> Void
@@ -1138,10 +1170,17 @@ private struct WorkbenchSidebar<Content: View>: View {
             historyOpen.toggle()
             detailsOnly = false
           }
-          Button(widePanel ? "标准宽度" : "加宽工作台") { widePanel.toggle() }
+          if !detailsOnly {
+            if let target = layout.widenTarget {
+              Button("加宽工作台") { workbenchWidth = target }
+            }
+            if workbenchWidth > 0 {
+              Button("标准宽度") { workbenchWidth = 0 }
+            }
+          }
         } label: {
           Image(systemName: "list.bullet")
-        }.menuStyle(.borderlessButton).fixedSize()
+        }.menuStyle(.borderlessButton).fixedSize().help("工作台菜单")
         iconButton("gearshape", "设置") {
           document = nil
           settingsOpen.toggle()
@@ -1159,7 +1198,7 @@ private struct WorkbenchSidebar<Content: View>: View {
           sidebar = false
         }
       }.font(.system(size: 14)).padding(.horizontal, 10).padding(.vertical, 7)
-      ZStack {
+      RetainedLayers(showFirst: !settingsOpen && document == nil) {
         content.opacity(settingsOpen || document != nil ? 0 : 1).allowsHitTesting(
           !settingsOpen && document == nil
         )
@@ -1493,6 +1532,10 @@ struct SettingsPanel: View {
         }
       }.disabled(saving)
     }.padding(18).frame(maxWidth: 530, maxHeight: .infinity).background(Color.white)
+      .onChange(of: store.state.settings.permission) { _, permission in
+        // The chat shield can change the active grant while this form stays mounted.
+        settings.permission = permission
+      }
       .onChange(of: arguments) { _, value in
         settings.arguments = value.components(separatedBy: .newlines).filter { !$0.isEmpty }
       }

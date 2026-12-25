@@ -25,7 +25,17 @@ import SwiftUI
   }
 }
 
+private enum EditorInsets {
+  static let inline = EdgeInsets(top: 0, leading: 42, bottom: 0, trailing: 152)
+  static let aboveButtons = EdgeInsets(top: 0, leading: 6, bottom: 30, trailing: 6)
+
+  static var widthGained: CGFloat {
+    inline.leading + inline.trailing - aboveButtons.leading - aboveButtons.trailing
+  }
+}
+
 struct EntryBar: View {
+  @Environment(\.isEnabled) private var enabled
   @ObservedObject var buffer: EntryBuffer
   let history: [String]
   let settings: Preferences
@@ -57,8 +67,7 @@ struct EntryBar: View {
     ZStack(alignment: .bottom) {
       MessageInput(buffer: buffer, history: history, submit: submit, pasted: pasted)
         .frame(height: buffer.height)
-        .padding(.leading, expanded ? 6 : 42).padding(.trailing, expanded ? 6 : 152)
-        .padding(.bottom, expanded ? 30 : 0)
+        .padding(expanded ? EditorInsets.aboveButtons : EditorInsets.inline)
       HStack(spacing: 0) {
         Button {
           addOpen.toggle()
@@ -152,9 +161,9 @@ struct EntryBar: View {
       }
     }
     .onChange(of: buffer.context) { _, _ in voice.finish() }
+    .onChange(of: enabled) { _, enabled in if !enabled { voice.finish() } }
     .onDisappear { voice.finish() }
     .padding(7)
-    .animation(.easeOut(duration: 0.14), value: expanded)
     .background {
       let shape = RoundedRectangle(cornerRadius: expanded ? 20 : 22, style: .continuous)
       shape.fill(.white)
@@ -165,6 +174,16 @@ struct EntryBar: View {
 }
 
 private struct MessageInput: NSViewRepresentable {
+  // The editor wraps at the viewport width. AppKit can otherwise scroll the
+  // insertion point horizontally while the field moves back beside the buttons.
+  private final class WrappingClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+      var bounds = super.constrainBoundsRect(proposedBounds)
+      bounds.origin.x = documentView?.frame.minX ?? 0
+      return bounds
+    }
+  }
+
   @ObservedObject var buffer: EntryBuffer
   var history: [String]
   var submit: () -> Void
@@ -172,6 +191,7 @@ private struct MessageInput: NSViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSScrollView()
+    scroll.contentView = WrappingClipView(frame: .zero)
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.scrollerStyle = .overlay
@@ -219,12 +239,15 @@ private struct MessageInput: NSViewRepresentable {
       coordinator.measure(view)
     }
     scroll.documentView = view
-    DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+    DispatchQueue.main.async {
+      if coordinator.enabled { view.window?.makeFirstResponder(view) }
+    }
     return scroll
   }
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     let coordinator = context.coordinator
     coordinator.parent = self
+    coordinator.enabled = context.environment.isEnabled
     guard let view = scroll.documentView as? InputTextView else { return }
     let hint = history.isEmpty ? "问任何问题" : "试试按 ↑ 调出历史记录"
     if view.hint != hint {
@@ -245,7 +268,7 @@ private struct MessageInput: NSViewRepresentable {
       let revision = buffer.focus
       buffer.markedField = nil
       DispatchQueue.main.async {
-        guard revision == buffer.focus, !view.hasMarkedText() else { return }
+        guard coordinator.enabled, revision == buffer.focus, !view.hasMarkedText() else { return }
         view.window?.makeFirstResponder(view)
         if let field, NSMaxRange(field) <= view.string.utf16.count {
           view.setSelectedRange(field)
@@ -256,15 +279,16 @@ private struct MessageInput: NSViewRepresentable {
   }
   @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
     var parent: MessageInput
+    var enabled = true
     var focus = 0
     init(_ parent: MessageInput) { self.parent = parent }
     func measure(_ view: InputTextView) {
-      guard let width = view.enclosingScrollView?.contentSize.width, width > 100 else { return }
       let buf = parent.buffer
       if buf.composing != view.hasMarkedText() { buf.composing = view.hasMarkedText() }
       if !view.hasMarkedText() && buf.text != view.string { buf.text = view.string }
+      guard let width = view.enclosingScrollView?.contentSize.width, width > 0 else { return }
       // Always measure against the collapsed width so a wrapped line cannot toggle layouts forever.
-      let collapsedWidth = width - (buf.height > 30 ? 134 : 0)
+      let collapsedWidth = width - (buf.height > 30 ? EditorInsets.widthGained : 0)
       let content = view.string as NSString
       let style: [NSAttributedString.Key: Any] = [.font: view.font ?? .systemFont(ofSize: 15)]
       let multiline =

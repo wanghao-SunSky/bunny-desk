@@ -16,11 +16,14 @@ import SwiftUI
       let permission = await withCheckedContinuation { continuation in
         SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
       }
-      guard permission == .authorized, await AVCaptureDevice.requestAccess(for: .audio) else {
+      guard id == generation else { return }
+      let authorized =
+        permission == .authorized ? await AVCaptureDevice.requestAccess(for: .audio) : false
+      guard id == generation else { return }
+      guard authorized else {
         error = "请在系统设置的「隐私与安全性」中允许麦克风和语音识别。"
         return
       }
-      guard id == generation else { return }
       guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
         recognizer.supportsOnDeviceRecognition, recognizer.isAvailable
       else {

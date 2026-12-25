@@ -2,22 +2,26 @@
 
 # Bunny Desk — Open-Source macOS Desktop App for MiniMax Code Bunny (SwiftUI)
 
-Bunny Desk `v0.3.0` is an independent open-source macOS desktop app for MiniMax Code Bunny under the MIT License. Built with native SwiftUI and AppKit in Simplified Chinese, it runs the open-source MiniMax Code `local-runtime-v2` host in a separate process. A signed-in local Codex CLI coordinates chat. Workers can use Codex, Gemini via `agy`, or your own non-interactive CLI. No MiniMax client or MiniMax account is required.
+Bunny Desk `v0.3.1` is an independent open-source macOS desktop app for MiniMax Code Bunny under the MIT License. Built with native SwiftUI and AppKit in Simplified Chinese, it runs the open-source MiniMax Code `local-runtime-v2` host in a separate process. A signed-in local Codex CLI coordinates chat. Workers can use Codex, Gemini via `agy`, or your own non-interactive CLI. No MiniMax client or MiniMax account is required.
 
-[v0.3.0 Release](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.0) · [Release Notes](RELEASE.md) · [Agent Guide](AGENTS.md) · [Markdown Preview](docs/markdown.png)
+[v0.3.1 Release](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.1) · [Release Notes](RELEASE.md) · [Agent Guide](AGENTS.md) · [Markdown Preview](docs/markdown.png)
 
-Upgrading from v0.2? Finish all tasks, quit the app and back up `~/Library/Application Support/BunnyDesk/` before replacing the app.
+**Drag the divider** between chat and the workbench. Drag left for more room to read a report or right for more chat space. Bunny Desk remembers the width when you release the mouse. Double-click to reset it, or choose **加宽工作台** in the workbench menu to widen it in one click.
+
+In v0.3.1, switching between projects, task details, files and activity reuses recent views. You keep your place, file filters and expanded task groups. Follow-up drafts stay with each task in each chat until you quit.
 
 ![Bunny Desk workbench](docs/workbench.png)
 
+Upgrading an existing installation? [Back up your data before replacing the app](RELEASE.md#upgrading).
+
 ## Quick Start (3 Steps)
 
-Prebuilt `v0.3.0` archives target Apple Silicon (`arm64`) on macOS 14+ and bundle Node 22 with `better-sqlite3`. They use ad-hoc signing without Apple notarization, so macOS Gatekeeper may show an unnotarized-app prompt on first launch.
+Prebuilt `v0.3.1` archives target Apple Silicon (`arm64`) on macOS 14+ and bundle Node 22 with `better-sqlite3`. They use ad-hoc signing without Apple notarization, so macOS Gatekeeper may show an unnotarized-app prompt on first launch.
 
-1. **Download the app and checksums** into the same folder from [v0.3.0 Release](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.0) using direct links for [Bunny-Desk-0.3.0-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.dmg), [Bunny-Desk-0.3.0-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/Bunny-Desk-0.3.0-arm64.zip), and [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.0/SHA256SUMS). Verify only the single file you downloaded (replace `.dmg` with `.zip` if you downloaded the ZIP).
+1. **Download the app and checksums** into the same folder from [v0.3.1 Release](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.1) using direct links for [Bunny-Desk-0.3.1-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/Bunny-Desk-0.3.1-arm64.dmg), [Bunny-Desk-0.3.1-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/Bunny-Desk-0.3.1-arm64.zip), and [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/SHA256SUMS). Verify only the single file you downloaded (replace `.dmg` with `.zip` if you downloaded the ZIP).
 
 ```bash
-grep -F 'Bunny-Desk-0.3.0-arm64.dmg' SHA256SUMS | shasum -a 256 -c -
+grep -F 'Bunny-Desk-0.3.1-arm64.dmg' SHA256SUMS | shasum -a 256 -c -
 ```
 
 2. **Drag into Applications** after opening the DMG or extracting the ZIP so `Bunny Desk.app` sits inside `Applications`.
@@ -42,10 +46,10 @@ Open **`设置 > 执行`** and **`设置 > 工具`** to pick the assistant model
 
 ## Build from Source & Verify
 
-Source builds require macOS 14+, Xcode Command Line Tools (Swift 5.10+), Node.js 22.13+, and npm, plus `python3`, `make`, and Node headers for `better-sqlite3` depending on your machine.
+Source builds require macOS 14+, Xcode Command Line Tools (Swift 5.10+), Node.js 22.19+ (22.x) or 24.2 through 26, and npm, plus `python3`, `make`, and Node headers for `better-sqlite3` depending on your machine.
 
 ```bash
-git clone --branch v0.3.0 --depth 1 https://github.com/wanghao-SunSky/bunny-desk.git
+git clone --branch v0.3.1 --depth 1 https://github.com/wanghao-SunSky/bunny-desk.git
 cd bunny-desk
 npm run doctor
 npm run install:mac
@@ -61,7 +65,7 @@ npm run smoke
 ```
 
 - `npm run smoke` and `npm test` run offline checks in temporary directories without model login.
-- `npm run test:ui` and `npm run test:reader` require a macOS graphical session, while `npm run test:live` consumes real account quota for manual runs only.
+- `npm run test:ui` runs native input, reader and workbench checks in a macOS graphical session. Use `npm run test:panels` to check divider drags and navigation alone. Reserve `npm run test:live` for manual runs as it consumes real account quota.
 - Contributors can check [AGENTS.md](AGENTS.md) for architecture boundaries, approval rules, and test conventions before opening issues or pull requests.
 
 `npm run release:mac` builds and verifies a DMG, ZIP and SHA256SUMS locally in `dist/`.

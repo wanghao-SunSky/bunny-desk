@@ -74,6 +74,7 @@ import SwiftUI
     var samples = [Double]()
     var sourceScroll: NSScrollView?
     var previewScroll: NSScrollView?
+    var sourceSize: CGSize?
     var lastPosition: CGFloat?
     var previewPosition: CGFloat?
     for i in 0..<n {
@@ -103,6 +104,7 @@ import SwiftUI
           precondition(!text.isEditable && text.isSelectable && text.string == raw)
           precondition(scroll.contentView.bounds.minY < 3)
           sourceScroll = scroll
+          sourceSize = scroll.frame.size
           text.setSelectedRange(NSRange(location: raw.utf16.count - 3, length: 3))
           text.scrollRangeToVisible(text.selectedRange())
           advance(0.08)
@@ -110,6 +112,9 @@ import SwiftUI
           precondition(lastPosition! > 400)
         }
       } else {
+        precondition(
+          sourceScroll?.frame.size == sourceSize,
+          "Switching to preview resized the hidden source viewport")
         guard let scroll = scrolls().first(where: { $0 !== sourceScroll }) else {
           fatalError("Missing formatted preview")
         }
