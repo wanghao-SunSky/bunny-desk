@@ -5,6 +5,7 @@ import SwiftUI
 /// exposes the requested page. Incoming data is applied before a page is shown.
 struct PanelHost<Key: Hashable, Input: Equatable, Content: View>: NSViewRepresentable {
   let key: Key
+  var visible = true
   let input: Input
   @ViewBuilder let content: () -> Content
 
@@ -34,7 +35,7 @@ struct PanelHost<Key: Hashable, Input: Equatable, Content: View>: NSViewRepresen
     private var pages: [Entry] = []
 
     func show(
-      _ key: Key, input: Input, enabled: Bool, scheme: ColorScheme,
+      _ key: Key, visible: Bool, input: Input, enabled: Bool, scheme: ColorScheme,
       makePage: () -> Page
     ) {
       let previous = pages.last?.host
@@ -57,7 +58,7 @@ struct PanelHost<Key: Hashable, Input: Equatable, Content: View>: NSViewRepresen
         page.sizingOptions = []
       }
       pages.append(Entry(key: key, host: page, input: input))
-      guard previous !== page else { return }
+      if previous === page && page.isHidden == !visible { return }
 
       if let previous, let responder = window?.firstResponder as? NSView,
         responder.isDescendant(of: previous)
@@ -69,7 +70,7 @@ struct PanelHost<Key: Hashable, Input: Equatable, Content: View>: NSViewRepresen
       previous?.isHidden = true
       page.frame = bounds
       if page.superview == nil { addSubview(page) }
-      page.isHidden = false
+      page.isHidden = !visible
     }
 
     override func layout() {
@@ -82,7 +83,8 @@ struct PanelHost<Key: Hashable, Input: Equatable, Content: View>: NSViewRepresen
 
   func updateNSView(_ view: Container, context: Context) {
     let env = context.environment
-    view.show(key, input: input, enabled: env.isEnabled, scheme: env.colorScheme) {
+    view.show(key, visible: visible, input: input, enabled: env.isEnabled, scheme: env.colorScheme)
+    {
       Page(
         key: key, content: content(), openURL: env.openURL, enabled: env.isEnabled,
         colorScheme: env.colorScheme)

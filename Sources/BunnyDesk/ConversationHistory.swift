@@ -82,6 +82,7 @@ struct HistorySelection {
 
 struct ConversationHistory: View {
   @ObservedObject var store: Store
+  var presented: Binding<Bool> = .constant(true)
   let open: (String) -> Void
   let newChat: () -> Void
   let handoff: (String) -> Void
@@ -158,6 +159,13 @@ struct ConversationHistory: View {
         }.buttonStyle(.borderedProminent).disabled(selection.ids.isEmpty || !store.online)
       }
     }.padding(.bottom, 12).disabled(saving)
+      .onChange(of: (archived || selecting || !notice.isEmpty) && !presented.wrappedValue) {
+        _, reset in
+        if reset {
+          archived = false
+          finishSelection()
+        }
+      }
       .sheet(isPresented: $managing) { BackupPanel(store: store) }
       .sheet(item: $draft) { value in
         HandoffEditor(store: store, draft: value, handoff: handoff)

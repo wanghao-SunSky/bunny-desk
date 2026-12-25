@@ -28,7 +28,35 @@ struct WorkbenchLayout {
   }
 }
 
-struct WorkbenchSplit<Chat: View, Panel: View>: View {
+// The transcript is built outside the geometry reader. Toggling a column only
+// changes its proposed size, without reconstructing the message rows.
+struct WorkbenchSplit<History: View, Chat: View, Panel: View>: View {
+  @Binding var historyOpen: Bool
+  @Binding var sidebar: Bool
+  @Binding var detailsOnly: Bool
+  @Binding var preference: Double
+  let history: History
+  let conversation: Chat
+  let panel: (WorkbenchLayout) -> Panel
+
+  var body: some View {
+    GeometryReader { geometry in
+      let available = max(0, geometry.size.width - (historyOpen ? 241 : 0))
+      let layout = WorkbenchLayout(
+        available: available, historyOpen: historyOpen, preference: preference)
+      HStack(spacing: 0) {
+        PreparedPane(presented: historyOpen, delay: .milliseconds(240)) { _ in history }
+          .frame(width: 240).frame(width: historyOpen ? 240 : 0).clipped()
+        Rectangle().fill(Color.black.opacity(0.08)).frame(width: historyOpen ? 1 : 0)
+        ResizableColumns(
+          layout: layout, height: geometry.size.height, sidebar: sidebar, detailsOnly: detailsOnly,
+          preference: $preference, conversation: conversation, panel: panel(layout))
+      }
+    }
+  }
+}
+
+private struct ResizableColumns<Chat: View, Panel: View>: View {
   let layout: WorkbenchLayout
   let height: CGFloat
   let sidebar: Bool

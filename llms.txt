@@ -1,25 +1,27 @@
 # Bunny Desk
 
-> Independent `v0.3.1` open-source macOS 14+ Apple Silicon desktop app for MiniMax Code Bunny (MIT License). Built with native SwiftUI and AppKit in Simplified Chinese, running the full open-source `local-runtime-v2` host (`createLocalRuntimeHostV2`) in a separate process to orchestrate local Codex CLI, Gemini via `agy`, and custom non-interactive CLI agents.
+> Independent `v0.3.2` open-source macOS 14+ Apple Silicon desktop app for MiniMax Code Bunny (MIT License). Built with native SwiftUI and AppKit in Simplified Chinese, running the full open-source `local-runtime-v2` host (`createLocalRuntimeHostV2`) in a separate process to orchestrate local Codex CLI, Gemini via `agy`, and custom non-interactive CLI agents.
+
+In v0.3.2, toggling History and opening Settings are faster. Collapsing the workbench preserves in-progress settings. Cancel or close Settings to discard unsaved edits and return to the prior Markdown reading position. Closing History clears batch-export selections.
 
 Drag the divider left to widen the workbench or right to narrow it. The app saves the width on release and resets it on double-click. Recent views retain reading positions and file filters. Follow-up drafts are scoped to the chat and task and cleared on quit.
 
 ## Out-of-the-Box Entry Points
 
 - [Repository Home](https://github.com/wanghao-SunSky/bunny-desk) — Main GitHub repository.
-- [v0.3.1 Release Tag](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.1) — Bunny Desk `v0.3.1` release page.
-- [Bunny-Desk-0.3.1-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/Bunny-Desk-0.3.1-arm64.dmg) — Apple Silicon DMG installer (ad-hoc signed, not notarized).
-- [Bunny-Desk-0.3.1-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/Bunny-Desk-0.3.1-arm64.zip) — Apple Silicon ZIP archive (ad-hoc signed, not notarized).
-- [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.1/SHA256SUMS) — Release checksums for single-file verification.
+- [v0.3.2 Release Tag](https://github.com/wanghao-SunSky/bunny-desk/releases/tag/v0.3.2) — Bunny Desk `v0.3.2` release page.
+- [Bunny-Desk-0.3.2-arm64.dmg](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.2/Bunny-Desk-0.3.2-arm64.dmg) — Apple Silicon DMG installer (ad-hoc signed, not notarized).
+- [Bunny-Desk-0.3.2-arm64.zip](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.2/Bunny-Desk-0.3.2-arm64.zip) — Apple Silicon ZIP archive (ad-hoc signed, not notarized).
+- [SHA256SUMS](https://github.com/wanghao-SunSky/bunny-desk/releases/download/v0.3.2/SHA256SUMS) — Release checksums for single-file verification.
 - [README.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.md) — English quick start, CLI setup, source build, and scope.
 - [README.zh-CN.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/README.zh-CN.md) — Simplified Chinese counterpart.
-- [RELEASE.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/RELEASE.md) — Bilingual `v0.3.1` release and upgrade notes.
+- [RELEASE.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/RELEASE.md) — Bilingual `v0.3.2` release and upgrade notes.
 - [AGENTS.md](https://github.com/wanghao-SunSky/bunny-desk/blob/main/AGENTS.md) — Engineering rules, commands, approvals, and test boundaries.
 - [Workbench Screenshot](https://github.com/wanghao-SunSky/bunny-desk/blob/main/docs/workbench.png) & [Markdown Screenshot](https://github.com/wanghao-SunSky/bunny-desk/blob/main/docs/markdown.png) — App screenshots.
 
 ## Key Commands & Tests
 
-- **Verify one downloaded file** in the same folder as `SHA256SUMS` using `grep -F 'Bunny-Desk-0.3.1-arm64.dmg' SHA256SUMS | shasum -a 256 -c -` (swap `.dmg` for `.zip` if needed). Keep standard macOS Gatekeeper and system protection enabled.
+- **Verify one downloaded file** in the same folder as `SHA256SUMS` using `grep -F 'Bunny-Desk-0.3.2-arm64.dmg' SHA256SUMS | shasum -a 256 -c -` (swap `.dmg` for `.zip` if needed). Keep standard macOS Gatekeeper and system protection enabled.
 - **Build & install from source** on macOS 14+ (Xcode CLT Swift 5.10+, Node 22.19+ (22.x) or 24.2 through 26, npm, plus `python3`, `make`, and Node headers for `better-sqlite3`) using `npm run doctor` and `npm run install:mac` (installs to `~/Applications/Bunny Desk.app`). Use `npm run package` for `dist/Bunny Desk.app` only, and `npm run install:mac -- --rollback` to revert the app bundle only without restoring data.
 - **Offline tests** run via `npm ci --prefix Runtime --ignore-scripts`, `npm run smoke` (temp dir, no model login), and `npm test`. Isolate test runs with temp directories or `BUNNY_DESK_PROFILE` and leave the user's real profile untouched.
 - **UI & live tests** include `npm run test:ui`, `npm run test:reader` and `npm run test:panels` (divider drag and navigation, macOS graphical session required), plus `npm run test:live` (consumes real account quota, manual invocation only, excluded from automated acceptance).

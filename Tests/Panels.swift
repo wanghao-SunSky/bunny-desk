@@ -69,6 +69,12 @@ import SwiftUI
       }
       state.messages = more + state.messages
     }
+    let historyCount = ProcessInfo.processInfo.environment["PANEL_STRESS"] == "1" ? 500 : 6
+    state.history = (0..<historyCount).map { i in
+      PastChat(
+        archived: i % 3 == 2, id: i == 0 ? "test" : "history-\(i)",
+        title: "会话记录 \(i) 的最新工作和讨论", time: now - Double(i) * 60_000)
+    }
     return state
   }
 
@@ -112,11 +118,23 @@ import SwiftUI
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.finishLaunching()
-    let local = AXUIElementCreateApplication(getpid())
-    var role: CFTypeRef?
-    _ = AXUIElementCopyAttributeValue(local, kAXRoleAttribute as CFString, &role)
+    func enableAccessibility() {
+      let local = AXUIElementCreateApplication(getpid())
+      var role: CFTypeRef?
+      _ = AXUIElementCopyAttributeValue(local, kAXRoleAttribute as CFString, &role)
+    }
+    let launch = env["PANEL_LAUNCH"] ?? ""
+    if launch.isEmpty { enableAccessibility() }
     let store = Store.shared
     defer { store.shutdown() }
+    let snapshot = try makeSnapshot(URL(fileURLWithPath: profile))
+    if !launch.isEmpty {
+      for _ in 0..<80 where !store.online {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+      }
+      precondition(store.online)
+      store.state = snapshot
+    }
     let bounds = NSRect(x: 0, y: 0, width: 1190, height: 820)
     let window = NSWindow(
       contentRect: bounds, styleMask: [.titled, .fullSizeContentView], backing: .buffered,
@@ -125,6 +143,7 @@ import SwiftUI
     let suite = "bunny.desk.panels-" + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
+    let started = CACurrentMediaTime()
     let view = NSHostingView(
       rootView: Workbench(store: store).defaultAppStorage(defaults).preferredColorScheme(.light))
     window.contentView = view
@@ -139,12 +158,19 @@ import SwiftUI
       RunLoop.current.run(until: Date().addingTimeInterval(seconds))
       draw()
     }
-    for _ in 0..<80 where !store.online { advance(0.05) }
-    precondition(store.online)
-    advance(0.3)
-    let snapshot = try makeSnapshot(URL(fileURLWithPath: profile))
-    store.state = snapshot
-    advance(0.45)
+    let originalSession: Snapshot
+    if launch.isEmpty {
+      for _ in 0..<80 where !store.online { advance(0.05) }
+      precondition(store.online)
+      advance(0.3)
+      originalSession = store.state
+      store.state = snapshot
+      advance(0.45)
+    } else {
+      originalSession = store.state
+      draw()
+      print("first render", launch, String(format: "%.2f", (CACurrentMediaTime() - started) * 1000))
+    }
 
     func capture(_ name: String) throws {
       guard let folder = env["PROOF_DIR"] else { return }
@@ -169,10 +195,7 @@ import SwiftUI
     var samples = [String: [Double]]()
     var count = 0
     var measuring = false
-    func click(_ label: String, _ action: String, expect target: String, left: Bool = false) {
-      guard let loc = point(label, left: left) else {
-        fatalError("Missing button \(label) before \(action)")
-      }
+    func press(at loc: NSPoint) -> (start: Double, elapsed: Double, nextDraw: Double) {
       func make(_ type: NSEvent.EventType) -> NSEvent {
         .mouseEvent(
           with: type, location: loc, modifierFlags: [],
@@ -197,31 +220,262 @@ import SwiftUI
       draw()
       let ms = (CACurrentMediaTime() - start) * 1000
       advance(0.007)
+      let nextDraw = (CACurrentMediaTime() - start) * 1000
       count += 1
+      return (start, ms, nextDraw)
+    }
+    @discardableResult
+    func click(_ label: String, _ action: String, expect target: String, left: Bool = false)
+      -> Double
+    {
+      guard let loc = point(label, left: left) else {
+        fatalError("Missing button \(label) before \(action)")
+      }
+      let (start, ms, nextDraw) = press(at: loc)
       if measuring { samples[action, default: []].append(ms) }
       print("switch", action, String(format: "%.2f", ms))
-      guard point(target, includingText: true, left: left) != nil else {
+      guard let destination = point(target, includingText: true, left: left),
+        window.contentView?.hitTest(destination) != nil
+      else {
         fatalError("After \(action), missing \(target)")
       }
+      if action == "history-open" || action == "settings-open"
+        || action == "gear"
+      {
+        let verified = (CACurrentMediaTime() - start) * 1000
+        print(
+          "confirmed", action,
+          String(format: "next-draw %.2f including-AX %.2f", nextDraw, verified))
+      }
+      return ms
     }
 
     func nodes(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(nodes) }
-    let text = nodes(view).compactMap { $0 as? NSTextView }.first(where: { $0.isEditable })!
-    precondition(window.makeFirstResponder(text))
-    text.insertText("验收草稿", replacementRange: NSRange(location: 0, length: 0))
-    advance(0.04)
-    text.setSelectedRange(NSRange(location: 2, length: 0))
     // Measure the rendered chat edge in window points, independent of the split implementation.
     let chatScroll = nodes(view).compactMap { $0 as? NSScrollView }.first {
       let rect = $0.convert($0.bounds, to: nil)
       return rect.height > 200 && rect.minX < 2 && rect.width > 300
     }!
+    if !launch.isEmpty {
+      // A first AX traversal can take longer than constructing the pane. Send
+      // real window events immediately, check native geometry after each, then
+      // inspect accessibility once at the end of the burst.
+      precondition(launch == "history" || launch == "settings")
+      let history = launch == "history"
+      let bar = window.contentLayoutRect
+      var responses = [Double]()
+      var stalls = [Double]()
+      for index in 0..<11 {
+        let opening = index.isMultiple(of: 2)
+        let x = history ? bar.minX + (opening ? 96 : 212) : bar.maxX - 90
+        let tap = press(at: NSPoint(x: x, y: bar.maxY - 22))
+        let visible: Bool
+        if history {
+          visible = chatScroll.convert(chatScroll.bounds, to: nil).minX > 200
+        } else {
+          visible = nodes(view).compactMap { $0 as? NSSegmentedControl }.contains {
+            $0.segmentCount == 6 && !$0.isHiddenOrHasHiddenAncestor
+          }
+        }
+        precondition(visible == opening, "Panel missed a click during launch")
+        print(
+          "burst", launch, index,
+          String(format: "draw %.2f next-draw %.2f", tap.elapsed, tap.nextDraw))
+        responses.append(tap.nextDraw)
+        let gap = CACurrentMediaTime()
+        advance(0.028)
+        stalls.append(max(0, (CACurrentMediaTime() - gap) * 1000 - 28))
+      }
+      enableAccessibility()
+      guard let target = point(history ? "会话记录 0" : "检测连接", includingText: true, left: history),
+        view.hitTest(target) != nil
+      else { fatalError("Missing content after rapid navigation") }
+      print(
+        "launch", launch, String(format: "first %.2f", responses[0]),
+        metrics(responses.dropFirst().sorted()), "idle overrun", metrics(stalls.sorted()))
+      precondition(
+        responses[0] < 165 && responses.dropFirst().max()! < 125 && stalls.max()! < 50,
+        "Slow launch interaction or stalled event loop")
+      return
+    }
+    let text = nodes(view).compactMap { $0 as? NSTextView }.first(where: { $0.isEditable })!
+    precondition(window.makeFirstResponder(text))
+    text.insertText("验收草稿", replacementRange: NSRange(location: 0, length: 0))
+    advance(0.04)
+    text.setSelectedRange(NSRange(location: 2, length: 0))
     func edge() -> CGFloat { chatScroll.convert(chatScroll.bounds, to: nil).maxX }
     func endGap() -> CGFloat {
       chatScroll.documentView!.bounds.maxY - chatScroll.documentVisibleRect.maxY
     }
     let initial = edge()
     precondition(endGap() < 8, "Conversation did not start on its latest message")
+    var navigation = [String: [Double]]()
+    for cycle in 0..<6 {
+      navigation["history-open", default: []].append(
+        click("历史对话", "history-open", expect: "会话记录 0", left: true))
+      precondition(point("备份与恢复", left: true) != nil)
+      if cycle == 0 { try capture("history") }
+      navigation["history-close", default: []].append(
+        click("收起历史对话", "history-close", expect: "历史对话", left: true))
+      precondition(point("会话记录 0", left: true) == nil)
+      navigation["settings-open", default: []].append(
+        click("设置", "settings-open", expect: "检测连接"))
+      if cycle == 0 { try capture("settings") }
+      navigation["settings-close", default: []].append(
+        click("取消", "settings-close", expect: "我的事项"))
+      precondition(point("检测连接") == nil && point("保存") == nil)
+    }
+    precondition(abs(edge() - initial) <= 1 && endGap() < 8)
+    precondition(window.firstResponder === text && text.string == "验收草稿")
+    precondition(text.selectedRange() == NSRange(location: 2, length: 0))
+    var slow = false
+    for action in navigation.keys.sorted() {
+      let times = navigation[action]!
+      let repeated = times.dropFirst().sorted()
+      print("navigation", action, String(format: "first %.2f", times[0]), metrics(repeated))
+      if times[0] > 100 || repeated[repeated.count / 2] > 50 || repeated.last! > 100 {
+        slow = true
+      }
+    }
+    if slow {
+      print("FAIL slow history or settings")
+      store.shutdown()
+      exit(1)
+    }
+    print("PASS history and settings interaction, composer focus, draft and scroll")
+    click("历史对话", "history-export", expect: "导出会话", left: true)
+    click("导出会话", "select-history", expect: "取消导出", left: true)
+    click("选择 会话记录 0", "select-first", expect: "导出所选 (1)", left: true)
+    click("收起历史对话", "hide-selection", expect: "历史对话", left: true)
+    store.state.history?[0].title = "已经更新的会话"
+    advance(0.08)
+    click("历史对话", "updated-history", expect: "已经更新的会话", left: true)
+    precondition(point("取消导出", left: true) == nil && point("备份与恢复", left: true) != nil)
+    guard
+      let historyPicker = nodes(view).compactMap({ $0 as? NSSegmentedControl }).first(where: {
+        $0.segmentCount == 2 && $0.label(forSegment: 1) == "已归档"
+      })
+    else { fatalError("Missing history archive control") }
+    historyPicker.selectedSegment = 1
+    precondition(historyPicker.sendAction(historyPicker.action, to: historyPicker.target))
+    advance(0.05)
+    precondition(point("会话记录 2 的最新工作", left: true) != nil)
+    click("收起历史对话", "hide-archive", expect: "历史对话", left: true)
+    click("历史对话", "restore-list", expect: "已经更新的会话", left: true)
+    precondition(historyPicker.selectedSegment == 0)
+    click("收起历史对话", "hide-history", expect: "历史对话", left: true)
+    precondition(point("备份与恢复", left: true) == nil)
+    print("PASS closed history clears export selection, resets archive and shows refreshed titles")
+
+    func modelField() -> NSTextField? {
+      nodes(view).compactMap { $0 as? NSTextField }.first {
+        $0.isEditable && !$0.isHiddenOrHasHiddenAncestor && $0.placeholderString == "跟随 Codex 默认"
+      }
+    }
+    @discardableResult
+    func editModel() -> NSTextView {
+      guard let model = modelField(), model.stringValue.isEmpty, window.makeFirstResponder(model),
+        let fieldEditor = model.currentEditor() as? NSTextView
+      else { fatalError("Expected a clean, editable model in settings") }
+      fieldEditor.insertText("draft-model", replacementRange: NSRange(location: 0, length: 0))
+      advance(0.05)
+      precondition(point("执行未保存", includingText: true) != nil)
+      return fieldEditor
+    }
+    let originalSettings = store.state.settings
+    click("设置", "edit-settings", expect: "检测连接")
+    let fieldEditor = editModel()
+    click("收起工作台", "collapse-draft", expect: "展开工作台")
+    precondition(window.firstResponder !== fieldEditor && modelField() == nil)
+    func shortcut(_ key: String) -> Bool {
+      precondition(window.makeFirstResponder(nil))
+      let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, characters: key,
+        charactersIgnoringModifiers: key, isARepeat: false, keyCode: key == "\r" ? 36 : 53)!
+      let consumed = window.performKeyEquivalent(with: event)
+      if !consumed { window.sendEvent(event) }
+      advance(0.06)
+      return consumed
+    }
+    for key in ["\r", "\u{1b}"] {
+      let consumed = shortcut(key)
+      precondition(
+        !consumed && store.state.settings == originalSettings && modelField() == nil,
+        "A collapsed form must not handle Return or Escape")
+    }
+    click("展开工作台", "restore-draft", expect: "执行未保存")
+    precondition(modelField()?.stringValue == "draft-model")
+    click("取消", "discard-draft", expect: "我的事项")
+    precondition(modelField() == nil && store.state.settings == originalSettings)
+    click("设置", "reopen-cancelled", expect: "检测连接")
+    precondition(modelField()?.stringValue == "" && point("执行未保存", includingText: true) == nil)
+    for close in ["关闭设置", "设置", "Bunny 工作台"] {
+      editModel()
+      click(close, "dismiss-edited", expect: "我的事项")
+      precondition(store.state.settings == originalSettings && modelField() == nil)
+      click("设置", "check-discard", expect: "检测连接")
+      precondition(modelField()?.stringValue == "" && point("执行未保存", includingText: true) == nil)
+    }
+    guard
+      let tabs = nodes(view).compactMap({ $0 as? NSSegmentedControl }).first(where: {
+        $0.segmentCount == 6 && !$0.isHiddenOrHasHiddenAncestor
+      })
+    else { fatalError("Missing settings tabs") }
+    tabs.selectedSegment = 5
+    precondition(tabs.sendAction(tabs.action, to: tabs.target))
+    advance(0.05)
+    precondition(point("对话显示", includingText: true) != nil, "Display tab was not shown")
+    click("收起工作台", "collapse-display", expect: "展开工作台")
+    click("展开工作台", "restore-display", expect: "对话显示")
+    click("关闭设置", "dismiss-display", expect: "我的事项")
+    click("设置", "reopen-execution", expect: "检测连接")
+    precondition(modelField()?.stringValue == "" && store.state.settings == originalSettings)
+    print("PASS hidden shortcuts, close tab, gear, workbench, active tab and discard on dismissal")
+    click("取消", "settings-dismiss", expect: "我的事项")
+    click("设置", "edit-before-chat-change", expect: "检测连接")
+    editModel()
+    store.state.conversation = "other"
+    advance(0.1)
+    precondition(modelField() == nil)
+    store.state = snapshot
+    advance(0.1)
+    click("设置", "settings-after-chat-change", expect: "检测连接")
+    precondition(modelField()?.stringValue == "" && store.state.settings == originalSettings)
+    click("取消", "dismiss-after-chat-change", expect: "我的事项")
+    print("PASS settings draft discarded across conversations")
+    store.state.settings.coordinatorModel = "updated-model"
+    advance(0.55)
+    click("设置", "reopen-updated", expect: "检测连接")
+    precondition(modelField()?.stringValue == "updated-model")
+    click("取消", "settings-dismiss", expect: "我的事项")
+    store.state = snapshot
+    advance(0.1)
+    precondition(window.makeFirstResponder(text))
+    text.setSelectedRange(NSRange(location: 2, length: 0))
+    precondition(text.string == "验收草稿")
+    print(
+      "PASS collapse retains settings draft, cancel discards it and reopen loads current values")
+    func checkSave() {
+      // Only the disposable backend owns this conversation. The large synthetic
+      // snapshot above lives in the UI and cannot be used to test persistence.
+      store.state = originalSession
+      advance(0.6)
+      click("设置", "keyboard-save", expect: "检测连接")
+      editModel()
+      precondition(shortcut("\r"), "Visible Settings did not handle Return")
+      for _ in 0..<40 where modelField() != nil { advance(0.05) }
+      precondition(modelField() == nil && store.state.settings.coordinatorModel == "draft-model")
+      click("设置", "verify-saved", expect: "检测连接")
+      precondition(modelField()?.stringValue == "draft-model")
+      click("取消", "dismiss-saved", expect: "我的事项")
+      print("PASS Return saves to the isolated backend and reopening reads the new model")
+    }
+    if env["PANEL_NAV_ONLY"] == "1" {
+      checkSave()
+      return
+    }
     var dragTimes: [Double] = []
     func drag(_ dx: CGFloat, offset: CGFloat = 0, steps: Int = 1, clicks: Int = 1) {
       let start = edge()
@@ -468,7 +722,8 @@ import SwiftUI
     window.setContentSize(NSSize(width: 940, height: bounds.height))
     advance(0.09)
     precondition(abs(edge() - 360) <= 1)
-    click("历史对话", "history-open", expect: "收起历史对话", left: true)
+    let narrowHistory = click("历史对话", "history-open", expect: "收起历史对话", left: true)
+    precondition(narrowHistory < 100, "Slow history in a narrow window")
     precondition(abs(chatScroll.bounds.width - 360) <= 1)
     let narrow = WorkbenchLayout(available: 940 - 241, historyOpen: true, preference: 0)
     guard let target = narrow.widenTarget else { fatalError("Missing widen action") }
@@ -521,6 +776,19 @@ import SwiftUI
     precondition(followUp()?.stringValue == "任务草稿零", "Follow-up draft lost on return")
     precondition(detailScroll === rightScroll())
     precondition(abs(detailScroll.contentView.bounds.minY - detailOffset) <= 1)
+    for changed in [false, true] {
+      click("设置", "detail-settings", expect: "检测连接")
+      if changed { editModel() }
+      precondition(shortcut("\u{1b}"), "Visible Settings did not handle Escape")
+      precondition(
+        point("返回事项") != nil && modelField() == nil && store.state.settings == originalSettings)
+      precondition(
+        detailScroll === rightScroll()
+          && abs(detailScroll.contentView.bounds.minY - detailOffset) <= 1)
+      precondition(followUp()?.stringValue == "任务草稿零")
+    }
+    print(
+      "PASS Escape closes clean and edited settings without leaving the task or losing its draft")
     detailScroll.contentView.scroll(to: .zero)
     detailScroll.reflectScrolledClipView(detailScroll.contentView)
     advance(0.04)
@@ -597,18 +865,76 @@ import SwiftUI
     precondition(source.selectedRange() == NSRange(location: 36, length: 5))
     drag(0, clicks: 2)
     print("PASS long Markdown, selected mode, source and selection through resize")
-    store.state.settings.permission = "bypassPermissions"
+    let readerScroll = source.enclosingScrollView!
+    readerScroll.contentView.scroll(to: NSPoint(x: 0, y: 950))
+    readerScroll.reflectScrolledClipView(readerScroll.contentView)
     advance(0.05)
-    click("收起工作台", "hide-reader", expect: "展开工作台")
-    click("设置", "gear", expect: "保存")
-    precondition(point("关闭文档") == nil, "Collapsed reader obscured settings")
-    click("收起工作台", "hide-settings", expect: "展开工作台")
-    store.state.settings.permission = "default"
-    advance(0.08)
-    click("展开工作台", "return-settings", expect: "保存")
-    precondition(point("权限未保存", includingText: true) == nil, "Stale permission in settings")
-    click("取消", "close-settings", expect: "new.md")
-    click("new.md", "doc-again", expect: "关闭文档")
+    let readingOffset = readerScroll.documentVisibleRect.minY
+    precondition(readingOffset > 100)
+    func checkReader() {
+      precondition(
+        sourceView() === source && reader.selectedSegment == 1
+          && !reader.isHiddenOrHasHiddenAncestor)
+      precondition(source.selectedRange() == NSRange(location: 36, length: 5))
+      precondition(abs(readerScroll.documentVisibleRect.minY - readingOffset) <= 1)
+    }
+    click("收起工作台", "collapse-document", expect: "展开工作台")
+    precondition(!shortcut("\u{1b}"), "A hidden document handled Escape")
+    click("展开工作台", "restore-document", expect: "关闭文档")
+    checkReader()
+    click("设置", "reader-to-settings", expect: "检测连接")
+    precondition(source.isHiddenOrHasHiddenAncestor && point("关闭文档") == nil)
+    precondition(shortcut("\u{1b}") && point("关闭文档") != nil)
+    checkReader()
+    print(
+      "PASS Escape protects hidden Markdown and restores source position and selection from settings"
+    )
+    var fromReader = [Double]()
+    var restored = [Double]()
+    for _ in 0..<4 {
+      store.state.settings.permission = "bypassPermissions"
+      advance(0.05)
+      click("收起工作台", "hide-reader", expect: "展开工作台")
+      fromReader.append(click("设置", "gear", expect: "检测连接"))
+      precondition(point("关闭文档") == nil, "Collapsed reader obscured settings")
+      click("收起工作台", "hide-settings", expect: "展开工作台")
+      store.state.settings.permission = "default"
+      advance(0.08)
+      restored.append(click("展开工作台", "return-settings", expect: "保存"))
+      precondition(point("权限未保存", includingText: true) == nil, "Stale permission in settings")
+      click("取消", "close-settings", expect: "关闭文档")
+      checkReader()
+    }
+    print("collapsed reader", metrics(fromReader.sorted()))
+    print("collapsed settings", metrics(restored.sorted()))
+    precondition((fromReader + restored).max()! < 100, "Slow settings from collapsed workbench")
+    let viewport = readerScroll.convert(readerScroll.bounds, to: nil)
+    let middle = view.superview!.convert(NSPoint(x: viewport.midX, y: viewport.midY), from: nil)
+    precondition(view.hitTest(middle) === source, "Source is visible but cannot be selected")
+    mode(0)
+    guard
+      let preview = nodes(view).compactMap({ $0 as? NSScrollView }).first(where: {
+        guard $0 !== readerScroll && !$0.isHiddenOrHasHiddenAncestor else { return false }
+        let area = $0.convert($0.bounds, to: nil)
+        return abs(area.midX - viewport.midX) <= 1 && abs(area.midY - viewport.midY) <= 1
+          && abs(area.height - viewport.height) <= 1
+      })
+    else { fatalError("Missing formatted preview") }
+    preview.contentView.scroll(to: NSPoint(x: 0, y: 980))
+    preview.reflectScrolledClipView(preview.contentView)
+    advance(0.1)
+    let previewOffset = preview.documentVisibleRect.minY
+    precondition(previewOffset > 100)
+    click("设置", "preview-settings", expect: "检测连接")
+    precondition(preview.isHiddenOrHasHiddenAncestor)
+    click("关闭设置", "return-preview", expect: "关闭文档")
+    precondition(!preview.isHiddenOrHasHiddenAncestor && reader.selectedSegment == 0)
+    precondition(abs(preview.documentVisibleRect.minY - previewOffset) <= 1)
+    precondition(view.hitTest(middle) != nil && view.hitTest(middle) !== source)
+    try capture("reader-return")
+    mode(1)
+    checkReader()
+    print("PASS preview and source remain interactive at their own reading positions")
     click("关闭文档", "close", expect: "new.md")
     print("PASS settings from collapsed reader, external permission refresh and return")
     print("resize", metrics(dragTimes.sorted()))
@@ -669,5 +995,6 @@ import SwiftUI
     precondition(followUp()?.stringValue == "任务草稿零")
     print("PASS conversation isolation and draft restore")
     print("PASS native project, task, material and activity clicks reached their destinations")
+    checkSave()
   }
 }

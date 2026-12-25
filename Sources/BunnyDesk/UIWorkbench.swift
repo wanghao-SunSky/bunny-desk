@@ -54,20 +54,11 @@ struct Workbench: View {
   }
 
   var body: some View {
-    GeometryReader { geometry in
-      let available = max(0, geometry.size.width - (historyOpen ? 241 : 0))
-      let layout = WorkbenchLayout(
-        available: available, historyOpen: historyOpen, preference: workbenchWidth)
-      HStack(spacing: 0) {
-        if historyOpen {
-          historyPanel.frame(width: 240)
-          Rectangle().fill(Color.black.opacity(0.08)).frame(width: 1)
-        }
-        WorkbenchSplit(
-          layout: layout, height: geometry.size.height, sidebar: sidebar, detailsOnly: detailsOnly,
-          preference: $workbenchWidth, conversation: conversation, panel: sidePanel(layout))
-      }
-    }
+    WorkbenchSplit(
+      historyOpen: $historyOpen, sidebar: $sidebar, detailsOnly: $detailsOnly,
+      preference: $workbenchWidth, history: historyPanel, conversation: conversation,
+      panel: sidePanel
+    )
     .background(Color.white).foregroundStyle(ink)
     .onChange(of: store.focusTask, initial: true) { _, id in
       guard let id else { return }
@@ -105,16 +96,18 @@ struct Workbench: View {
       }
     )
     .onExitCommand {
-      if document != nil {
+      if sidebar && settingsOpen {
+        settingsOpen = false
+      } else if sidebar && document != nil {
         document = nil
-      } else if selectedTask != nil {
+      } else if sidebar && selectedTask != nil {
         selectedTask = nil
       } else if filterSpace {
         filterSpace = false
       } else if searching {
         searching = false
         search = ""
-      } else if spaceSearching {
+      } else if sidebar && spaceSearching {
         spaceSearching = false
         spaceQuery = ""
       }
@@ -138,7 +131,7 @@ struct Workbench: View {
         globalSearch = false
         sidebar = true
         settingsOpen = false
-        document = nil
+        if kind != "settings" { document = nil }
         detailsOnly = false
         filterSpace = false
         switch kind {
@@ -164,7 +157,6 @@ struct Workbench: View {
     .background(
       Button("") {
         sidebar = true
-        document = nil
         settingsOpen = true
       }.keyboardShortcut(",", modifiers: .command).hidden()
     )
@@ -197,7 +189,6 @@ struct Workbench: View {
     case "cron":
       routineID = id
       sidebar = true
-      document = nil
       settingsOpen = true
     default: return false
     }
@@ -244,7 +235,7 @@ struct Workbench: View {
         iconButton("sidebar.left", "收起历史对话") { historyOpen = false }
       }.padding(.top, 10)
       ConversationHistory(
-        store: store,
+        store: store, presented: $historyOpen,
         open: { id in
           detailsOnly = false
           store.action("switchChat", id: id)
@@ -345,7 +336,6 @@ struct Workbench: View {
     historyOpen = false
     detailsOnly = false
     sidebar = true
-    document = nil
     routineID = nil
     initialTab = 0
     settingsOpen = true
@@ -562,13 +552,9 @@ struct Workbench: View {
         }
         Spacer()
         if !store.online { Text("连接中").font(.caption).foregroundStyle(.secondary) }
-        if !sidebar {
-          iconButton("gearshape", "设置") {
-            sidebar = true
-            document = nil
-            settingsOpen = true
-          }
-          iconButton("sidebar.right", "展开工作台") { sidebar = true }
+        CollapsedControls(sidebar: $sidebar) {
+          sidebar = true
+          settingsOpen = true
         }
       }.padding(.leading, 82).padding(.trailing, 25).padding(.top, 7)
       if filterSpace, let selected {
@@ -904,7 +890,6 @@ struct Workbench: View {
         tools: {
           historyOpen = false
           sidebar = true
-          document = nil
           routineID = nil
           initialTab = 5
           settingsOpen = true
@@ -1109,6 +1094,18 @@ private struct TranscriptScroll<Content: View>: View {
   }
 }
 
+private struct CollapsedControls: View {
+  @Binding var sidebar: Bool
+  let openSettings: () -> Void
+
+  var body: some View {
+    if !sidebar {
+      iconButton("gearshape", "设置", action: openSettings)
+      iconButton("sidebar.right", "展开工作台") { sidebar = true }
+    }
+  }
+}
+
 private struct WorkbenchSidebar<Content: View>: View {
   @ObservedObject var store: Store
   @Binding var document: DocumentFile?
@@ -1139,7 +1136,7 @@ private struct WorkbenchSidebar<Content: View>: View {
           .background(
             settingsOpen || document != nil ? .clear : pale, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain)
-        if let doc = document {
+        if let doc = document, !settingsOpen {
           Button {
             document = nil
           } label: {
@@ -1147,7 +1144,9 @@ private struct WorkbenchSidebar<Content: View>: View {
               Text(doc.url.lastPathComponent).lineLimit(1)
               Image(systemName: "xmark")
             }.padding(6).background(pale, in: RoundedRectangle(cornerRadius: 7))
-          }.buttonStyle(.plain).accessibilityLabel("关闭文档").keyboardShortcut(.cancelAction).help(
+          }.buttonStyle(.plain).accessibilityLabel("关闭文档").keyboardShortcut(
+            sidebar ? .cancelAction : nil
+          ).help(
             "关闭文档")
         }
         if settingsOpen {
@@ -1161,7 +1160,8 @@ private struct WorkbenchSidebar<Content: View>: View {
             }
             .padding(.horizontal, 10).frame(height: 30).background(
               pale, in: RoundedRectangle(cornerRadius: 8))
-          }.buttonStyle(.plain)
+          }.buttonStyle(.plain).accessibilityLabel("关闭设置").help("关闭设置")
+            .keyboardShortcut(sidebar ? .cancelAction : nil)
         }
         Spacer(minLength: 0)
         Menu {
@@ -1182,7 +1182,6 @@ private struct WorkbenchSidebar<Content: View>: View {
           Image(systemName: "list.bullet")
         }.menuStyle(.borderlessButton).fixedSize().help("工作台菜单")
         iconButton("gearshape", "设置") {
-          document = nil
           settingsOpen.toggle()
         }
         iconButton(
@@ -1198,19 +1197,31 @@ private struct WorkbenchSidebar<Content: View>: View {
           sidebar = false
         }
       }.font(.system(size: 14)).padding(.horizontal, 10).padding(.vertical, 7)
-      RetainedLayers(showFirst: !settingsOpen && document == nil) {
+      RetainedLayers(selection: settingsOpen ? 1 : (document == nil ? 0 : 2)) {
         content.opacity(settingsOpen || document != nil ? 0 : 1).allowsHitTesting(
           !settingsOpen && document == nil
         )
         .accessibilityHidden(settingsOpen || document != nil)
+        PreparedPane(presented: settingsOpen, delay: .milliseconds(440)) { discard in
+          // Refresh shortcuts even when the same form is reused by the host.
+          let active = settingsOpen && sidebar
+          PanelHost(key: initialTab, visible: active, input: active) {
+            SettingsPanel(
+              store: store, routineID: routineID, initialTab: initialTab, active: active,
+              discardOnClose: discard
+            ) { settingsOpen = false }
+          }
+          .id(routineID ?? String(initialTab))
+          .allowsHitTesting(active)
+        }
         if let doc = document {
-          DocumentPreview(file: doc, close: { document = nil }).id(doc.url)
-        } else if settingsOpen {
-          SettingsPanel(store: store, routineID: routineID, initialTab: initialTab) {
-            settingsOpen = false
-            routineID = nil
-            initialTab = 0
-          }.id(routineID ?? String(initialTab)).disabled(!sidebar)
+          let reading = sidebar && !settingsOpen
+          PanelHost(key: doc.url, visible: reading, input: doc.inline) {
+            DocumentPreview(file: doc, close: { document = nil })
+          }
+          .id(doc.url)
+          .allowsHitTesting(reading)
+          .accessibilityHidden(!reading)
         }
       }
     }.frame(maxHeight: .infinity, alignment: .top)
@@ -1411,6 +1422,8 @@ struct SpaceEditor: View {
 
 struct SettingsPanel: View {
   let dismiss: () -> Void
+  let active: Bool
+  let discardOnClose: () -> Void
   @ObservedObject var store: Store
   @State private var settings: Preferences
   @State private var arguments: String
@@ -1424,6 +1437,14 @@ struct SettingsPanel: View {
     let models: [String]
   }
   private var modified: Bool { settings != store.state.settings }
+  private var needsFreshForm: Bool {
+    // The chat can change its grant while the execution form is hidden.
+    // Permission edits in this panel always visit the permissions tab.
+    var current = store.state.settings
+    current.permission = settings.permission
+    return tab != 0 || settings != current || saving || !warning.isEmpty
+      || arguments != current.arguments.joined(separator: "\n")
+  }
   private func hasChanges(_ id: Int) -> Bool {
     let old = store.state.settings
     let changed: Bool
@@ -1462,7 +1483,14 @@ struct SettingsPanel: View {
     Binding(
       get: { settings.coordinatorModel ?? settings.model }, set: { settings.coordinatorModel = $0 })
   }
-  init(store: Store, routineID: String? = nil, initialTab: Int = 0, dismiss: @escaping () -> Void) {
+  init(
+    store: Store, routineID: String? = nil, initialTab: Int = 0,
+    active: Bool = true,
+    discardOnClose: @escaping () -> Void = {},
+    dismiss: @escaping () -> Void
+  ) {
+    self.active = active
+    self.discardOnClose = discardOnClose
     self.routineID = routineID
     _tab = State(initialValue: routineID == nil ? initialTab : 3)
     self.dismiss = dismiss
@@ -1494,7 +1522,7 @@ struct SettingsPanel: View {
           Text(unsavedLabel).font(.caption.weight(.medium)).foregroundStyle(blue)
             .fixedSize(horizontal: false, vertical: true)
         }
-        Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("取消") { dismiss() }
         Group {
           Button(saving ? "保存中…" : "保存") {
             guard
@@ -1528,10 +1556,14 @@ struct SettingsPanel: View {
               }
               dismiss()
             }
-          }.buttonStyle(DeskPrimary()).keyboardShortcut(.defaultAction).disabled(!modified)
+          }.buttonStyle(DeskPrimary()).keyboardShortcut(active ? .defaultAction : nil).disabled(
+            !modified)
         }
       }.disabled(saving)
     }.padding(18).frame(maxWidth: 530, maxHeight: .infinity).background(Color.white)
+      .onChange(of: needsFreshForm, initial: true) { _, discard in
+        if discard { discardOnClose() }
+      }
       .onChange(of: store.state.settings.permission) { _, permission in
         // The chat shield can change the active grant while this form stays mounted.
         settings.permission = permission

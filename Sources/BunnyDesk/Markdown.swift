@@ -362,7 +362,7 @@ struct DocumentPreview: View {
       } else if let document {
         // Keep both scroll views mounted. Measuring one selectable SwiftUI Text for the entire
         // source would block the main thread and discard both positions on each switch.
-        RetainedLayers(showFirst: !source) {
+        RetainedLayers(selection: source ? 1 : 0) {
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
               ForEach(document.blocks.indices, id: \.self) { i in
